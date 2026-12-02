@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 
@@ -74,33 +75,32 @@ func (r *Runner) findBinary() string {
 
 // RunEnumeration sets up the input layer for giving input to massdns
 // binary and runs the actual enumeration
-func (r *Runner) RunEnumeration() {
+func (r *Runner) RunEnumeration() error {
 	// Handle only wildcard filtering on existing massdns output
 	if r.options.MassdnsRaw != "" {
 		r.processExistingOutput()
-		return
+		return nil
 	}
 
 	// Handle a domain to bruteforce with wordlist
 	if r.options.Wordlist != "" {
-		r.processDomain()
-		return
+		return r.processDomain()
 	}
 
 	// Handle a list of subdomains to resolve
 	if r.options.SubdomainsList != "" || fileutil.HasStdin() {
-		r.processSubdomains()
-		return
+		return r.processSubdomains()
 	}
+	return nil
 }
 
 // processDomain processes the bruteforce for a domain using a wordlist
-func (r *Runner) processDomain() {
+func (r *Runner) processDomain() error {
 	// Read the input wordlist for bruteforce generation
 	inputFile, err := os.Open(r.options.Wordlist)
 	if err != nil {
 		gologger.Error().Msgf("Could not read bruteforce wordlist (%s): %s\n", r.options.Wordlist, err)
-		return
+		return nil
 	}
 	defer func() {
 		_ = inputFile.Close()
@@ -132,25 +132,27 @@ func (r *Runner) processDomain() {
 	})
 	if err != nil {
 		gologger.Error().Msgf("Could not create massdns client: %s\n", err)
-		return
+		return nil
 	}
 
 	// Use streaming processing with batcher
 	err = massdns.ProcessDomainStreaming(context.Background(), inputFile)
-	if err != nil {
-		gologger.Error().Msgf("Could not process domain with streaming: %s\n", err)
-		return
-	}
 
+	// Save the wildcards collected so far, even if some chunks failed
 	if r.options.WildcardOutputFile != "" {
 		_ = massdns.DumpWildcardsToFile(r.options.WildcardOutputFile)
 	}
 
+	if err != nil {
+		return fmt.Errorf("could not process domain with streaming: %w", err)
+	}
+
 	gologger.Info().Msgf("Finished resolving.\n")
+	return nil
 }
 
 // processSubdomain processes the resolving for a list of subdomains
-func (r *Runner) processSubdomains() {
+func (r *Runner) processSubdomains() error {
 	// Create massdns instance for processing chunks
 	massdns, err := massdns.New(massdns.Options{
 		Domains:                r.options.Domains,
@@ -175,7 +177,7 @@ func (r *Runner) processSubdomains() {
 	})
 	if err != nil {
 		gologger.Error().Msgf("Could not create massdns client: %s\n", err)
-		return
+		return nil
 	}
 
 	// Handle stdin or file input
@@ -184,15 +186,14 @@ func (r *Runner) processSubdomains() {
 		gologger.Info().Msgf("Processing subdomains from stdin with streaming\n")
 		err = massdns.ProcessSubdomainsStreaming(context.Background(), os.Stdin)
 		if err != nil {
-			gologger.Error().Msgf("Could not process subdomains with streaming: %s\n", err)
-			return
+			err = fmt.Errorf("could not process subdomains with streaming: %w", err)
 		}
 	} else {
 		// Use streaming processing for file
-		subdomainFile, err := os.Open(r.options.SubdomainsList)
-		if err != nil {
-			gologger.Error().Msgf("Could not open subdomain list (%s): %s\n", r.options.SubdomainsList, err)
-			return
+		subdomainFile, openErr := os.Open(r.options.SubdomainsList)
+		if openErr != nil {
+			gologger.Error().Msgf("Could not open subdomain list (%s): %s\n", r.options.SubdomainsList, openErr)
+			return nil
 		}
 		defer func() {
 			_ = subdomainFile.Close()
@@ -201,16 +202,21 @@ func (r *Runner) processSubdomains() {
 		gologger.Info().Msgf("Processing subdomains from file with streaming\n")
 		err = massdns.ProcessSubdomainsStreaming(context.Background(), subdomainFile)
 		if err != nil {
-			gologger.Error().Msgf("Could not process subdomains with streaming from file: %s\n", err)
-			return
+			err = fmt.Errorf("could not process subdomains with streaming from file: %w", err)
 		}
 	}
 
+	// Save the wildcards collected so far, even if some chunks failed
 	if r.options.WildcardOutputFile != "" {
 		_ = massdns.DumpWildcardsToFile(r.options.WildcardOutputFile)
 	}
 
+	if err != nil {
+		return err
+	}
+
 	gologger.Info().Msgf("Finished resolving.\n")
+	return nil
 }
 
 // processExistingOutput processes existing massdns output for wildcard filtering
