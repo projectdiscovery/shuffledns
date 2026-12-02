@@ -120,3 +120,23 @@ docs.bugbounty.com. A 185.199.111.153`
 	require.Nil(t, err, "Could not parse sample data")
 	require.Equal(t, "2001:4860:4860::8888", resolver)
 }
+
+func TestParserResetsStateAfterReferral(t *testing.T) {
+	for _, separator := range []string{"\n\n", "\n\n\n"} {
+		t.Run(strings.ReplaceAll(separator, "\n", "newline"), func(t *testing.T) {
+			input := "delegated.example.com. NS ns.example.net.\nns.example.net. A 192.0.2.1" + separator +
+				"www.example.com. A 192.0.2.2\n\n" +
+				"api.example.com. A 192.0.2.3"
+			var domains []string
+			var ips [][]string
+			err := ParseReader(strings.NewReader(input), func(domain string, addresses []string, _ string) error {
+				domains = append(domains, domain)
+				ips = append(ips, addresses)
+				return nil
+			})
+			require.NoError(t, err)
+			require.Equal(t, []string{"www.example.com", "api.example.com"}, domains)
+			require.Equal(t, [][]string{{"192.0.2.2"}, {"192.0.2.3"}}, ips)
+		})
+	}
+}
