@@ -607,10 +607,6 @@ func (instance *Instance) ProcessDomainStreaming(ctx context.Context, wordlistFi
 		return fmt.Errorf("error reading wordlist: %w", err)
 	}
 
-	if err := chunkErr.get(); err != nil {
-		return fmt.Errorf("could not process all chunks: %w", err)
-	}
-
 	gologger.Info().Msgf("Total permutations generated: %d\n", permutationCount)
 
 	// Perform post-processing steps
@@ -644,6 +640,10 @@ func (instance *Instance) ProcessDomainStreaming(ctx context.Context, wordlistFi
 		return fmt.Errorf("could not write output: %w", err)
 	}
 	gologger.Info().Msgf("Output written in %s\n", time.Since(now))
+
+	if err := chunkErr.get(); err != nil {
+		return fmt.Errorf("could not process all chunks: %w", err)
+	}
 
 	return nil
 }
@@ -759,10 +759,6 @@ func (instance *Instance) ProcessSubdomainsStreaming(ctx context.Context, subdom
 		return fmt.Errorf("error reading subdomains: %w", err)
 	}
 
-	if err := chunkErr.get(); err != nil {
-		return fmt.Errorf("could not process all chunks: %w", err)
-	}
-
 	gologger.Info().Msgf("Total subdomains processed: %d\n", subdomainCount)
 
 	// Perform post-processing steps
@@ -796,6 +792,10 @@ func (instance *Instance) ProcessSubdomainsStreaming(ctx context.Context, subdom
 		return fmt.Errorf("could not write output: %w", err)
 	}
 	gologger.Info().Msgf("Output written in %s\n", time.Since(now))
+
+	if err := chunkErr.get(); err != nil {
+		return fmt.Errorf("could not process all chunks: %w", err)
+	}
 
 	return nil
 }
