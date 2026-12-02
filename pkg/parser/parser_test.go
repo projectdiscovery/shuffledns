@@ -77,3 +77,23 @@ bugbounty-local.herokudns.io. A 185.199.111.153`
 	require.Equal(t, "docs.bugbounty.com", domain, "Could not get domain")
 	require.Equal(t, []string{"185.199.111.153"}, ip, "Could not get ip")
 }
+
+func TestParserResetsStateAfterReferral(t *testing.T) {
+	for _, separator := range []string{"\n\n", "\n\n\n"} {
+		t.Run(strings.ReplaceAll(separator, "\n", "newline"), func(t *testing.T) {
+			input := "delegated.example.com. NS ns.example.net.\nns.example.net. A 192.0.2.1" + separator +
+				"www.example.com. A 192.0.2.2\n\n" +
+				"api.example.com. A 192.0.2.3"
+			var domains []string
+			var ips [][]string
+			err := ParseReader(strings.NewReader(input), func(domain string, addresses []string) error {
+				domains = append(domains, domain)
+				ips = append(ips, addresses)
+				return nil
+			})
+			require.NoError(t, err)
+			require.Equal(t, []string{"www.example.com", "api.example.com"}, domains)
+			require.Equal(t, [][]string{{"192.0.2.2"}, {"192.0.2.3"}}, ips)
+		})
+	}
+}

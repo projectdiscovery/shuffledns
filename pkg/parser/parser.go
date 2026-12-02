@@ -47,8 +47,8 @@ func ParseReader(reader io.Reader, onResult OnResultFN) error {
 		// bool state to default, and return the results to the
 		// consumer via the callback.
 		if text == "" {
+			cnameStart, nsStart = false, false
 			if domain != "" {
-				cnameStart, nsStart = false, false
 				if err := onResult(domain, ip); err != nil {
 					return err
 				}
