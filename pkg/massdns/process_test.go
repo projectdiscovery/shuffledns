@@ -2,122 +2,152 @@ package massdns
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
+	"time"
 
-	"github.com/projectdiscovery/shuffledns/pkg/wildcards"
+	"github.com/projectdiscovery/shuffledns/internal/simdns"
+	"github.com/projectdiscovery/shuffledns/pkg/store"
+	"github.com/stretchr/testify/require"
 )
 
-func newChunkTestInstance(t *testing.T, massdnsPath string) *Instance {
-	t.Helper()
-	resolver, err := wildcards.NewResolver([]string{"example.com"}, 1, []string{"127.0.0.1:53"})
-	if err != nil {
-		t.Fatalf("could not create wildcard resolver: %s", err)
-	}
-	return &Instance{
-		options: Options{
-			Domains:     []string{"example.com"},
-			TempDir:     t.TempDir(),
-			MassdnsPath: massdnsPath,
-			BatchSize:   10,
-			Threads:     1,
-		},
-		wildcardStore:    wildcards.NewStore(),
-		wildcardResolver: resolver,
+func TestResolverHost(t *testing.T) {
+	require.Equal(t, "8.8.8.8", resolverHost("8.8.8.8:53"))
+	require.Equal(t, "8.8.8.8", resolverHost("8.8.8.8"))
+	require.Equal(t, "2001:db8::1", resolverHost("[2001:db8::1]:53"))
+	require.Equal(t, "2001:db8::1", resolverHost("2001:db8::1"))
+	require.Equal(t, "", resolverHost(""))
+}
+
+// TestResolveNamesRecordsResolver resolves names against a local battery and
+// checks that the answering resolver is recorded per hostname and rendered in
+// the JSON output, while the plain output stays a bare hostname.
+func TestResolveNamesRecordsResolver(t *testing.T) {
+	battery, err := simdns.Start(2, simdns.Config{BaseLatency: 200 * time.Microsecond, HitPercent: 100})
+	require.Nil(t, err)
+	defer battery.Stop()
+
+	dir := t.TempDir()
+	resolversFile := filepath.Join(dir, "resolvers.txt")
+	require.Nil(t, os.WriteFile(resolversFile, []byte(strings.Join(battery.Addrs, "\n")+"\n"), 0o600))
+
+	for _, jsonOutput := range []bool{true, false} {
+		outputFile := filepath.Join(dir, fmt.Sprintf("out-%v.txt", jsonOutput))
+		instance := &Instance{options: Options{
+			ResolversFile:    resolversFile,
+			Threads:          100,
+			Retries:          3,
+			WildcardsThreads: 4,
+			Json:             jsonOutput,
+			OutputFile:       outputFile,
+		}}
+
+		shstore, err := store.New("")
+		require.Nil(t, err)
+
+		names := make([]string, 20)
+		for i := range names {
+			names[i] = fmt.Sprintf("host%d.example.com", i)
+		}
+		err = instance.resolveNames(context.Background(), shstore, func(out chan<- string) error {
+			for _, name := range names {
+				out <- name
+			}
+			return nil
+		})
+		require.Nil(t, err)
+
+		stored := map[string]struct{}{}
+		shstore.Iterate(func(ip string, hostnames []string, counter int) {
+			for _, hostname := range hostnames {
+				stored[hostname] = struct{}{}
+			}
+		})
+		require.NotEmpty(t, stored)
+		for hostname := range stored {
+			require.Equal(t, []string{"127.0.0.1"}, shstore.GetResolvers(hostname), hostname)
+		}
+
+		require.Nil(t, instance.writeOutput(shstore))
+		data, err := os.ReadFile(outputFile)
+		require.Nil(t, err)
+		lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+		require.Len(t, lines, len(stored))
+		for _, line := range lines {
+			if !jsonOutput {
+				_, ok := stored[line]
+				require.True(t, ok, "plain output must be a bare hostname: %q", line)
+				continue
+			}
+			var record struct {
+				Hostname  string   `json:"hostname"`
+				Resolvers []string `json:"resolvers"`
+			}
+			require.Nil(t, json.Unmarshal([]byte(line), &record), line)
+			require.Equal(t, fmt.Sprintf(`{"hostname":%q,"resolvers":["127.0.0.1"]}`, record.Hostname), line)
+		}
+		shstore.Close()
 	}
 }
 
-func TestProcessDomainStreamingReportsChunkFailure(t *testing.T) {
-	instance := newChunkTestInstance(t, filepath.Join(t.TempDir(), "missing-massdns"))
+// TestResolveNamesIterativeOmitsResolvers checks that iterative mode records
+// no resolver: the server that answers there is an authoritative nameserver,
+// not one from the user's resolver list, so the JSON output must carry no
+// "resolvers" field.
+func TestResolveNamesIterativeOmitsResolvers(t *testing.T) {
+	// A single local server acts as the root and answers every name directly.
+	root, err := simdns.Start(1, simdns.Config{BaseLatency: 200 * time.Microsecond, HitPercent: 100})
+	require.Nil(t, err)
+	defer root.Stop()
 
-	wordlist := filepath.Join(t.TempDir(), "words.txt")
-	if err := os.WriteFile(wordlist, []byte("www\n"), 0o600); err != nil {
-		t.Fatalf("could not write wordlist: %s", err)
-	}
-	file, err := os.Open(wordlist)
-	if err != nil {
-		t.Fatalf("could not open wordlist: %s", err)
-	}
-	defer func() { _ = file.Close() }()
+	outputFile := filepath.Join(t.TempDir(), "out.json")
+	instance := &Instance{options: Options{
+		Iterative:        true,
+		iterativeRoots:   root.Addrs,
+		Threads:          16,
+		WildcardsThreads: 4,
+		Json:             true,
+		OutputFile:       outputFile,
+	}}
 
-	err = instance.ProcessDomainStreaming(context.Background(), file)
-	if err == nil {
-		t.Fatal("expected an error when massdns cannot be executed")
-	}
-}
+	shstore, err := store.New("")
+	require.Nil(t, err)
+	defer shstore.Close()
 
-func TestProcessSubdomainsStreamingReportsChunkFailure(t *testing.T) {
-	instance := newChunkTestInstance(t, filepath.Join(t.TempDir(), "missing-massdns"))
+	names := make([]string, 10)
+	for i := range names {
+		names[i] = fmt.Sprintf("host%d.example.com", i)
+	}
+	err = instance.resolveNames(context.Background(), shstore, func(out chan<- string) error {
+		for _, name := range names {
+			out <- name
+		}
+		return nil
+	})
+	require.Nil(t, err)
 
-	err := instance.ProcessSubdomainsStreaming(context.Background(), strings.NewReader("www.example.com\n"))
-	if err == nil {
-		t.Fatal("expected an error when massdns cannot be executed")
-	}
-}
+	stored := 0
+	shstore.Iterate(func(ip string, hostnames []string, counter int) {
+		for _, hostname := range hostnames {
+			stored++
+			require.Nil(t, shstore.GetResolvers(hostname), hostname)
+		}
+	})
+	require.NotZero(t, stored, "the iterative engine must have resolved some names")
 
-// newPartialFailureInstance returns an instance running a fake massdns that
-// resolves every name of a chunk to 192.0.2.1, and fails on chunks
-// containing a name starting with "fail".
-func newPartialFailureInstance(t *testing.T) *Instance {
-	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("fake massdns is a shell script")
+	require.Nil(t, instance.writeOutput(shstore))
+	data, err := os.ReadFile(outputFile)
+	require.Nil(t, err)
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	require.NotEmpty(t, lines)
+	for _, line := range lines {
+		var record map[string]any
+		require.Nil(t, json.Unmarshal([]byte(line), &record), line)
+		require.NotContains(t, record, "resolvers", line)
+		require.Equal(t, fmt.Sprintf(`{"hostname":%q}`, record["hostname"]), line)
 	}
-	script := filepath.Join(t.TempDir(), "massdns")
-	content := "#!/bin/sh\n" +
-		"chunk=\"${11}\"\n" +
-		"if grep -q '^fail' \"$chunk\"; then exit 1; fi\n" +
-		"while read -r name; do printf '%s. A 192.0.2.1\\n\\n' \"$name\"; done < \"$chunk\"\n"
-	if err := os.WriteFile(script, []byte(content), 0o700); err != nil {
-		t.Fatalf("could not write fake massdns: %s", err)
-	}
-	instance := newChunkTestInstance(t, script)
-	instance.options.BatchSize = 1
-	instance.options.WildcardsThreads = 1
-	instance.options.OutputFile = filepath.Join(t.TempDir(), "output.txt")
-	return instance
-}
-
-func requireOutputContains(t *testing.T, instance *Instance, hostname string) {
-	t.Helper()
-	data, err := os.ReadFile(instance.options.OutputFile)
-	if err != nil {
-		t.Fatalf("could not read output: %s", err)
-	}
-	if !strings.Contains(string(data), hostname) {
-		t.Fatalf("expected output to contain %q, got %q", hostname, string(data))
-	}
-}
-
-func TestProcessDomainStreamingWritesResultsWhenChunkFails(t *testing.T) {
-	instance := newPartialFailureInstance(t)
-
-	wordlist := filepath.Join(t.TempDir(), "words.txt")
-	if err := os.WriteFile(wordlist, []byte("www\nfail\n"), 0o600); err != nil {
-		t.Fatalf("could not write wordlist: %s", err)
-	}
-	file, err := os.Open(wordlist)
-	if err != nil {
-		t.Fatalf("could not open wordlist: %s", err)
-	}
-	defer func() { _ = file.Close() }()
-
-	err = instance.ProcessDomainStreaming(context.Background(), file)
-	if err == nil {
-		t.Fatal("expected an error when a chunk fails")
-	}
-	requireOutputContains(t, instance, "www.example.com")
-}
-
-func TestProcessSubdomainsStreamingWritesResultsWhenChunkFails(t *testing.T) {
-	instance := newPartialFailureInstance(t)
-
-	err := instance.ProcessSubdomainsStreaming(context.Background(), strings.NewReader("www.example.com\nfail.example.com\n"))
-	if err == nil {
-		t.Fatal("expected an error when a chunk fails")
-	}
-	requireOutputContains(t, instance, "www.example.com")
 }

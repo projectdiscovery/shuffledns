@@ -2,9 +2,10 @@ package wildcards
 
 import (
 	"bufio"
-	"net"
 	"os"
 	"strings"
+
+	"github.com/projectdiscovery/shuffledns/pkg/dnsaddr"
 )
 
 func LoadResolversFromFile(file string) ([]string, error) {
@@ -23,12 +24,8 @@ func LoadResolversFromFile(file string) ([]string, error) {
 		if text == "" {
 			continue
 		}
-		// keep entries that already carry a port, e.g. 1.1.1.1:53,
-		// otherwise default to port 53
-		if _, _, err := net.SplitHostPort(text); err != nil {
-			text = net.JoinHostPort(strings.Trim(text, "[]"), "53")
-		}
-		servers = append(servers, text)
+		// keep an explicit port, default to 53 otherwise (IPv6 safe)
+		servers = append(servers, dnsaddr.WithPort(text))
 	}
 	return servers, nil
 }
