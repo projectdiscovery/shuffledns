@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"errors"
 	"os"
+	"strings"
 
 	mapsutil "github.com/projectdiscovery/utils/maps"
 )
@@ -79,10 +80,13 @@ func (s *Store) LoadFromFile(file string) error {
 
 	scanner := bufio.NewScanner(f)
 	for scanner.Scan() {
-		item := scanner.Text()
+		item := strings.TrimSpace(scanner.Text())
+		if item == "" || strings.HasPrefix(item, "#") {
+			continue
+		}
 		if err := s.wildcards.Set(item, struct{}{}); err != nil {
 			return err
 		}
 	}
-	return nil
+	return scanner.Err()
 }
