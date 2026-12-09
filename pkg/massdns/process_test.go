@@ -52,7 +52,7 @@ func TestWordlistLinesAreTrimmed(t *testing.T) {
 	require.NoError(t, os.WriteFile(wordlist, []byte("WWW\r\n  api  \r\n\r\n"), 0o644))
 	file, err := os.Open(wordlist)
 	require.NoError(t, err)
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	instance := newTestInstance(t, Options{Domains: []string{"example.com"}, MassdnsPath: fake, BatchSize: 10, Threads: 1})
 	require.NoError(t, instance.ProcessDomainStreaming(context.Background(), file))
