@@ -31,6 +31,29 @@ func (options *Options) validateOptions() error {
 		return fmt.Errorf("could not read resolvers: %w", err)
 	}
 
+	// An explicit massdns path that does not exist used to be noticed only
+	// when the exec failed downstream, where the error is logged and the run
+	// still exits 0 with no output.
+	if options.MassdnsPath != "" && !fileutil.FileExists(options.MassdnsPath) {
+		return fmt.Errorf("massdns binary doesn't exist: %s", options.MassdnsPath)
+	}
+
+	// Non-positive concurrency values are silently accepted: -wt flows into
+	// sizedwaitgroup.New, which treats them as unbounded, and -t/-batch-size
+	// reach massdns and the batcher unchecked.
+	if options.Threads <= 0 {
+		return errors.New("threads must be at least 1")
+	}
+	if options.WildcardThreads <= 0 {
+		return errors.New("wildcard threads must be at least 1")
+	}
+	if options.BatchSize <= 0 {
+		return errors.New("batch-size must be at least 1")
+	}
+	if options.Retries < 0 {
+		return errors.New("retries cannot be negative")
+	}
+
 	switch options.Mode {
 	case "bruteforce":
 		if options.Wordlist == "" {
@@ -56,7 +79,10 @@ func (options *Options) validateOptions() error {
 			return errors.New("domain not specified")
 		}
 	default:
-		return errors.New("execution mode not specified")
+		if options.Mode == "" {
+			return errors.New("execution mode not specified")
+		}
+		return fmt.Errorf("invalid execution mode %q (available: bruteforce, resolve, filter)", options.Mode)
 	}
 
 	return nil
