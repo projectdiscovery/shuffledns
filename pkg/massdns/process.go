@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/projectdiscovery/dnsx/libs/dnsx"
@@ -215,6 +216,12 @@ func (instance *Instance) parseMassDNSOutputFile(tmpFile string, store *store.St
 		return nil
 	}
 
+	// a failed store write must reach the caller instead of killing the
+	// process from a library: gologger.Fatal here used to os.Exit mid-run,
+	// skipping deferred cleanup
+	var flushErr error
+	var flushErrMu sync.Mutex
+
 	bulkWriter := batcher.New[item](
 		batcher.WithMaxCapacity[item](10000),
 		batcher.WithFlushInterval[item](10*time.Second),
@@ -225,7 +232,11 @@ func (instance *Instance) parseMassDNSOutputFile(tmpFile string, store *store.St
 			}
 			for ip, domains := range ipMap {
 				if err := flushToDisk(ip, domains); err != nil {
-					gologger.Fatal().Msgf("could not update record: %s", err)
+					flushErrMu.Lock()
+					if flushErr == nil {
+						flushErr = err
+					}
+					flushErrMu.Unlock()
 				}
 			}
 		}),
@@ -243,6 +254,10 @@ func (instance *Instance) parseMassDNSOutputFile(tmpFile string, store *store.St
 	bulkWriter.Stop()
 
 	bulkWriter.WaitDone()
+
+	if flushErr != nil {
+		return flushErr
+	}
 
 	if err != nil {
 		return fmt.Errorf("could not parse massdns output: %w", err)
@@ -476,6 +491,19 @@ func (instance *Instance) ProcessDomainStreaming(ctx context.Context, wordlistFi
 	chunkNum := 0
 	permutationCount := 0
 
+	// chunk errors from the flush callback must reach the caller: they used
+	// to be logged and dropped, so a run whose massdns exec failed on every
+	// chunk still returned nil
+	var streamErr error
+	var streamErrMu sync.Mutex
+	recordErr := func(err error) {
+		streamErrMu.Lock()
+		defer streamErrMu.Unlock()
+		if streamErr == nil {
+			streamErr = err
+		}
+	}
+
 	bulkWriter := batcher.New[string](
 		batcher.WithMaxCapacity[string](instance.options.BatchSize),
 		batcher.WithFlushInterval[string](10*time.Second),
@@ -491,7 +519,7 @@ func (instance *Instance) ProcessDomainStreaming(ctx context.Context, wordlistFi
 			// Create temporary chunk file
 			chunkFile, err := os.CreateTemp(instance.options.TempDir, fmt.Sprintf("chunk-%d-", chunkNum))
 			if err != nil {
-				gologger.Error().Msgf("Could not create chunk file: %s\n", err)
+				recordErr(fmt.Errorf("could not create chunk file: %w", err))
 				return
 			}
 
@@ -500,7 +528,7 @@ func (instance *Instance) ProcessDomainStreaming(ctx context.Context, wordlistFi
 			for _, permutation := range permutations {
 				_, err := writer.WriteString(permutation + "\n")
 				if err != nil {
-					gologger.Error().Msgf("Could not write to chunk file: %s\n", err)
+					recordErr(fmt.Errorf("could not write to chunk file: %w", err))
 					_ = chunkFile.Close()
 					_ = os.Remove(chunkFile.Name())
 					return
@@ -513,7 +541,7 @@ func (instance *Instance) ProcessDomainStreaming(ctx context.Context, wordlistFi
 			chunkStart := time.Now()
 			stdoutFile, stderrFile, took, err := instance.runChunk(ctx, chunkFile.Name())
 			if err != nil {
-				gologger.Error().Msgf("Could not execute massdns on chunk %d: %s\n", chunkNum, err)
+				recordErr(fmt.Errorf("could not execute massdns on chunk %d: %w", chunkNum, err))
 				_ = os.Remove(chunkFile.Name())
 				return
 			}
@@ -524,7 +552,7 @@ func (instance *Instance) ProcessDomainStreaming(ctx context.Context, wordlistFi
 			parseStart := time.Now()
 			err = instance.parseMassDNSOutputFile(stdoutFile, shstore)
 			if err != nil {
-				gologger.Error().Msgf("Could not parse massdns output for chunk %d: %s\n", chunkNum, err)
+				recordErr(fmt.Errorf("could not parse massdns output for chunk %d: %w", chunkNum, err))
 				_ = os.Remove(chunkFile.Name())
 				_ = os.Remove(stdoutFile)
 				if stderrFile != "" {
@@ -568,6 +596,10 @@ func (instance *Instance) ProcessDomainStreaming(ctx context.Context, wordlistFi
 	// Stop the batcher and wait for completion
 	bulkWriter.Stop()
 	bulkWriter.WaitDone()
+
+	if streamErr != nil {
+		return streamErr
+	}
 
 	if err := scanner.Err(); err != nil {
 		return fmt.Errorf("error reading wordlist: %w", err)
@@ -623,6 +655,19 @@ func (instance *Instance) ProcessSubdomainsStreaming(ctx context.Context, subdom
 	chunkNum := 0
 	subdomainCount := 0
 
+	// chunk errors from the flush callback must reach the caller: they used
+	// to be logged and dropped, so a run whose massdns exec failed on every
+	// chunk still returned nil
+	var streamErr error
+	var streamErrMu sync.Mutex
+	recordErr := func(err error) {
+		streamErrMu.Lock()
+		defer streamErrMu.Unlock()
+		if streamErr == nil {
+			streamErr = err
+		}
+	}
+
 	bulkWriter := batcher.New[string](
 		batcher.WithMaxCapacity[string](instance.options.BatchSize),
 		batcher.WithFlushInterval[string](10*time.Second),
@@ -638,7 +683,7 @@ func (instance *Instance) ProcessSubdomainsStreaming(ctx context.Context, subdom
 			// Create temporary chunk file
 			chunkFile, err := os.CreateTemp(instance.options.TempDir, fmt.Sprintf("chunk-%d-", chunkNum))
 			if err != nil {
-				gologger.Error().Msgf("Could not create chunk file: %s\n", err)
+				recordErr(fmt.Errorf("could not create chunk file: %w", err))
 				return
 			}
 
@@ -647,7 +692,7 @@ func (instance *Instance) ProcessSubdomainsStreaming(ctx context.Context, subdom
 			for _, subdomain := range subdomains {
 				_, err := writer.WriteString(subdomain + "\n")
 				if err != nil {
-					gologger.Error().Msgf("Could not write to chunk file: %s\n", err)
+					recordErr(fmt.Errorf("could not write to chunk file: %w", err))
 					_ = chunkFile.Close()
 					_ = os.Remove(chunkFile.Name())
 					return
@@ -660,7 +705,7 @@ func (instance *Instance) ProcessSubdomainsStreaming(ctx context.Context, subdom
 			chunkStart := time.Now()
 			stdoutFile, stderrFile, took, err := instance.runChunk(ctx, chunkFile.Name())
 			if err != nil {
-				gologger.Error().Msgf("Could not execute massdns on chunk %d: %s\n", chunkNum, err)
+				recordErr(fmt.Errorf("could not execute massdns on chunk %d: %w", chunkNum, err))
 				_ = os.Remove(chunkFile.Name())
 				return
 			}
@@ -671,7 +716,7 @@ func (instance *Instance) ProcessSubdomainsStreaming(ctx context.Context, subdom
 			parseStart := time.Now()
 			err = instance.parseMassDNSOutputFile(stdoutFile, shstore)
 			if err != nil {
-				gologger.Error().Msgf("Could not parse massdns output for chunk %d: %s\n", chunkNum, err)
+				recordErr(fmt.Errorf("could not parse massdns output for chunk %d: %w", chunkNum, err))
 				_ = os.Remove(chunkFile.Name())
 				_ = os.Remove(stdoutFile)
 				if stderrFile != "" {
@@ -711,6 +756,10 @@ func (instance *Instance) ProcessSubdomainsStreaming(ctx context.Context, subdom
 	// Stop the batcher and wait for completion
 	bulkWriter.Stop()
 	bulkWriter.WaitDone()
+
+	if streamErr != nil {
+		return streamErr
+	}
 
 	if err := scanner.Err(); err != nil {
 		return fmt.Errorf("error reading subdomains: %w", err)
