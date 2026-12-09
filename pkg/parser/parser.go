@@ -47,13 +47,16 @@ func ParseReader(reader io.Reader, onResult OnResultFN) error {
 		// bool state to default, and return the results to the
 		// consumer via the callback.
 		if text == "" {
+			// A reply that gave no domain, such as an NS referral with its
+			// glue records, still ends here: its state must not leak into
+			// the next reply.
+			cnameStart, nsStart = false, false
 			if domain != "" {
-				cnameStart, nsStart = false, false
 				if err := onResult(domain, ip); err != nil {
 					return err
 				}
-				domain, ip = "", nil
 			}
+			domain, ip = "", nil
 		} else {
 			// Non empty line represents DNS answer section, we split on space,
 			// iterate over all the parts, and write the answer to the struct.
