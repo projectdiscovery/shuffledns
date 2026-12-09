@@ -12,10 +12,12 @@ func baseValidOptions(t *testing.T) *Options {
 	t.Helper()
 	resolvers := filepath.Join(t.TempDir(), "resolvers.txt")
 	require.NoError(t, os.WriteFile(resolvers, []byte("8.8.8.8\n"), 0o600))
+	wordlist := filepath.Join(t.TempDir(), "words.txt")
+	require.NoError(t, os.WriteFile(wordlist, []byte("www\n"), 0o600))
 	return &Options{
 		ResolversFile:   resolvers,
 		Mode:            "bruteforce",
-		Wordlist:        "words.txt",
+		Wordlist:        wordlist,
 		Domains:         []string{"example.com"},
 		Threads:         100,
 		Retries:         5,
@@ -81,6 +83,38 @@ func TestValidateModeMessage(t *testing.T) {
 	o = baseValidOptions(t)
 	o.Mode = "resolve"
 	o.Wordlist = ""
-	o.SubdomainsList = "subs.txt"
+	subs := filepath.Join(t.TempDir(), "subs.txt")
+	require.NoError(t, os.WriteFile(subs, []byte("a.example.com\n"), 0o600))
+	o.SubdomainsList = subs
+	require.NoError(t, o.validateOptions())
+}
+
+// Issue 806: a -w wordlist that cannot be opened used to surface only as a
+// logged error deep in the run, and the process still exited 0. The -l and
+// -ri inputs had the same gap. All input files must be checked at startup.
+func TestValidateInputFilesExist(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "no-such-file")
+
+	o := baseValidOptions(t)
+	o.Wordlist = missing
+	require.Error(t, o.validateOptions(), "missing -w wordlist")
+
+	o = baseValidOptions(t)
+	o.Mode = "resolve"
+	o.Wordlist = ""
+	o.SubdomainsList = missing
+	require.Error(t, o.validateOptions(), "missing -l subdomains list")
+
+	o = baseValidOptions(t)
+	o.Mode = "filter"
+	o.Wordlist = ""
+	o.MassdnsRaw = missing
+	require.Error(t, o.validateOptions(), "missing -ri massdns raw input")
+
+	// existing files pass
+	real := filepath.Join(t.TempDir(), "words.txt")
+	require.NoError(t, os.WriteFile(real, []byte("www\n"), 0o600))
+	o = baseValidOptions(t)
+	o.Wordlist = real
 	require.NoError(t, o.validateOptions())
 }
