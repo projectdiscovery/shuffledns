@@ -78,8 +78,7 @@ func (r *Runner) findBinary() string {
 func (r *Runner) RunEnumeration() error {
 	// Handle only wildcard filtering on existing massdns output
 	if r.options.MassdnsRaw != "" {
-		r.processExistingOutput()
-		return nil
+		return r.processExistingOutput()
 	}
 
 	// Handle a domain to bruteforce with wordlist
@@ -99,8 +98,7 @@ func (r *Runner) processDomain() error {
 	// Read the input wordlist for bruteforce generation
 	inputFile, err := os.Open(r.options.Wordlist)
 	if err != nil {
-		gologger.Error().Msgf("Could not read bruteforce wordlist (%s): %s\n", r.options.Wordlist, err)
-		return nil
+		return fmt.Errorf("could not read bruteforce wordlist (%s): %w", r.options.Wordlist, err)
 	}
 	defer func() {
 		_ = inputFile.Close()
@@ -131,8 +129,7 @@ func (r *Runner) processDomain() error {
 		OnResult:               r.options.OnResult,
 	})
 	if err != nil {
-		gologger.Error().Msgf("Could not create massdns client: %s\n", err)
-		return nil
+		return fmt.Errorf("could not create massdns client: %w", err)
 	}
 
 	// Use streaming processing with batcher
@@ -176,8 +173,7 @@ func (r *Runner) processSubdomains() error {
 		OnResult:               r.options.OnResult,
 	})
 	if err != nil {
-		gologger.Error().Msgf("Could not create massdns client: %s\n", err)
-		return nil
+		return fmt.Errorf("could not create massdns client: %w", err)
 	}
 
 	// Handle stdin or file input
@@ -192,8 +188,7 @@ func (r *Runner) processSubdomains() error {
 		// Use streaming processing for file
 		subdomainFile, openErr := os.Open(r.options.SubdomainsList)
 		if openErr != nil {
-			gologger.Error().Msgf("Could not open subdomain list (%s): %s\n", r.options.SubdomainsList, openErr)
-			return nil
+			return fmt.Errorf("could not open subdomain list (%s): %w", r.options.SubdomainsList, openErr)
 		}
 		defer func() {
 			_ = subdomainFile.Close()
@@ -220,7 +215,7 @@ func (r *Runner) processSubdomains() error {
 }
 
 // processExistingOutput processes existing massdns output for wildcard filtering
-func (r *Runner) processExistingOutput() {
+func (r *Runner) processExistingOutput() error {
 	massdns, err := massdns.New(massdns.Options{
 		Domains:                r.options.Domains,
 		AutoExtractRootDomains: r.options.AutoExtractRootDomains,
@@ -243,14 +238,12 @@ func (r *Runner) processExistingOutput() {
 		OnResult:               r.options.OnResult,
 	})
 	if err != nil {
-		gologger.Error().Msgf("Could not create massdns client: %s\n", err)
-		return
+		return fmt.Errorf("could not create massdns client: %w", err)
 	}
 
 	err = massdns.Run(context.Background())
 	if err != nil {
-		gologger.Error().Msgf("Could not process existing massdns output: %s\n", err)
-		return
+		return fmt.Errorf("could not process existing massdns output: %w", err)
 	}
 
 	if r.options.WildcardOutputFile != "" {
@@ -258,4 +251,6 @@ func (r *Runner) processExistingOutput() {
 	}
 
 	gologger.Info().Msgf("Finished processing existing output.\n")
+
+	return nil
 }
