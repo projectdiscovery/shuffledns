@@ -2,6 +2,7 @@ package massdns
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -120,4 +121,88 @@ func TestProcessSubdomainsStreamingWritesResultsWhenChunkFails(t *testing.T) {
 		t.Fatal("expected an error when a chunk fails")
 	}
 	requireOutputContains(t, instance, "www.example.com")
+}
+
+// newUniqueIPInstance returns an instance whose fake massdns answers every
+// name with a different documentation IP, so each hostname is the only one
+// stored for its IP and the wildcard pass (counter >= 5) does not dial out.
+func newUniqueIPInstance(t *testing.T) *Instance {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("fake massdns is a shell script")
+	}
+	script := filepath.Join(t.TempDir(), "massdns")
+	content := "#!/bin/sh\n" +
+		"chunk=\"${11}\"\n" +
+		"n=0\n" +
+		"while read -r name; do\n" +
+		"  [ -z \"$name\" ] && continue\n" +
+		"  n=$((n+1))\n" +
+		"  printf '%s. A 198.51.%d.%d\\n\\n' \"$name\" $((n/256)) $((n%256))\n" +
+		"done < \"$chunk\"\n"
+	if err := os.WriteFile(script, []byte(content), 0o700); err != nil {
+		t.Fatalf("could not write fake massdns: %s", err)
+	}
+	instance := newChunkTestInstance(t, script)
+	instance.options.BatchSize = 1
+	instance.options.WildcardsThreads = 1
+	instance.options.OutputFile = filepath.Join(t.TempDir(), "output.txt")
+	return instance
+}
+
+func countOutputLines(t *testing.T, instance *Instance) int {
+	t.Helper()
+	data, err := os.ReadFile(instance.options.OutputFile)
+	if err != nil {
+		t.Fatalf("could not read output: %s", err)
+	}
+	return len(strings.Fields(string(data)))
+}
+
+// TestProcessDomainStreamingCountersAreRaceFree runs the bruteforce streaming
+// path with a batch size of one, so the batcher goroutine reads the running
+// total while the calling goroutine increments it. Reports from the race
+// detector fail the test.
+func TestProcessDomainStreamingCountersAreRaceFree(t *testing.T) {
+	instance := newUniqueIPInstance(t)
+
+	words := make([]string, 0, 50)
+	for i := 0; i < 50; i++ {
+		words = append(words, fmt.Sprintf("host%d", i))
+	}
+	wordlist := filepath.Join(t.TempDir(), "words.txt")
+	if err := os.WriteFile(wordlist, []byte(strings.Join(words, "\n")+"\n"), 0o600); err != nil {
+		t.Fatalf("could not write wordlist: %s", err)
+	}
+	file, err := os.Open(wordlist)
+	if err != nil {
+		t.Fatalf("could not open wordlist: %s", err)
+	}
+	defer func() { _ = file.Close() }()
+
+	if err := instance.ProcessDomainStreaming(context.Background(), file); err != nil {
+		t.Fatalf("unexpected error: %s", err)
+	}
+	if got := countOutputLines(t, instance); got != 50 {
+		t.Fatalf("expected 50 hostnames in the output, got %d", got)
+	}
+}
+
+// TestProcessSubdomainsStreamingCountersAreRaceFree is the resolve-mode twin of
+// TestProcessDomainStreamingCountersAreRaceFree.
+func TestProcessSubdomainsStreamingCountersAreRaceFree(t *testing.T) {
+	instance := newUniqueIPInstance(t)
+
+	subdomains := make([]string, 0, 50)
+	for i := 0; i < 50; i++ {
+		subdomains = append(subdomains, fmt.Sprintf("host%d.example.com", i))
+	}
+	reader := strings.NewReader(strings.Join(subdomains, "\n") + "\n")
+
+	if err := instance.ProcessSubdomainsStreaming(context.Background(), reader); err != nil {
+		t.Fatalf("unexpected error: %s", err)
+	}
+	if got := countOutputLines(t, instance); got != 50 {
+		t.Fatalf("expected 50 hostnames in the output, got %d", got)
+	}
 }
