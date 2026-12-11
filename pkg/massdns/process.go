@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/projectdiscovery/dnsx/libs/dnsx"
@@ -288,6 +289,19 @@ func (instance *Instance) autoExtractRootDomains(store *store.Store) error {
 		instance.options.Domains = append(instance.options.Domains, item)
 	}
 
+	// the wildcard resolver matches hosts against its own copy of the
+	// domains, so it has to learn the extracted ones too
+	known := make(map[string]struct{})
+	instance.wildcardResolver.Domains.Each(func(_ int, domain string) error {
+		known[domain] = struct{}{}
+		return nil
+	})
+	for _, domain := range instance.options.Domains {
+		if _, ok := known[domain]; !ok {
+			instance.wildcardResolver.Domains.Append(domain)
+		}
+	}
+
 	return nil
 }
 
@@ -387,7 +401,7 @@ func (instance *Instance) writeOutput(store *store.Store) error {
 	uniqueMap := make(map[string]struct{})
 
 	// write count of resolved hosts
-	resolvedCount := 0
+	var resolvedCount atomic.Int64
 
 	// if trusted resolvers are specified verify the results
 	var dnsResolver *dnsx.DNSX
@@ -461,14 +475,14 @@ func (instance *Instance) writeOutput(store *store.Store) error {
 					_, _ = safeWriter.Write([]byte(data))
 				}
 				gologger.Silent().Msgf("%s", data)
-				resolvedCount++
+				resolvedCount.Add(1)
 			}(hostname)
 		}
 	})
 
 	swg.Wait()
 
-	gologger.Info().Msgf("Total resolved: %d\n", resolvedCount)
+	gologger.Info().Msgf("Total resolved: %d\n", resolvedCount.Load())
 
 	// Close the files and return
 	if output != nil {
@@ -580,7 +594,7 @@ func (instance *Instance) ProcessDomainStreaming(ctx context.Context, wordlistFi
 	scanner := bufio.NewScanner(wordlistFile)
 	for scanner.Scan() {
 		// RFC4343 - case insensitive domain
-		text := strings.ToLower(scanner.Text())
+		text := strings.ToLower(strings.TrimSpace(scanner.Text()))
 		if text == "" {
 			continue
 		}
