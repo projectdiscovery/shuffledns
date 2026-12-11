@@ -14,6 +14,8 @@ func main() {
 		gologger.Fatal().Msgf("Could not create runner: %s\n", err)
 	}
 
-	massdnsRunner.RunEnumeration()
+	if err := massdnsRunner.RunEnumeration(); err != nil {
+		gologger.Fatal().Msgf("%s\n", err)
+	}
 	massdnsRunner.Close()
 }
