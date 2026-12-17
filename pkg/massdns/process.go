@@ -503,7 +503,8 @@ func (instance *Instance) ProcessDomainStreaming(ctx context.Context, wordlistFi
 
 	// Create batcher for streaming permutations
 	chunkNum := 0
-	permutationCount := 0
+	// read by the flush callback on the batcher goroutine, written below
+	permutationCount := atomic.Int64{}
 	chunkErr := &firstError{}
 
 	bulkWriter := batcher.New[string](
@@ -516,7 +517,7 @@ func (instance *Instance) ProcessDomainStreaming(ctx context.Context, wordlistFi
 			}
 
 			gologger.Info().Msgf("Processing chunk %d (%d permutations, total: %d)\n",
-				chunkNum, len(permutations), permutationCount)
+				chunkNum, len(permutations), permutationCount.Load())
 
 			// Create temporary chunk file
 			chunkFile, err := os.CreateTemp(instance.options.TempDir, fmt.Sprintf("chunk-%d-", chunkNum))
@@ -548,6 +549,10 @@ func (instance *Instance) ProcessDomainStreaming(ctx context.Context, wordlistFi
 				gologger.Error().Msgf("Could not execute massdns on chunk %d: %s\n", chunkNum, err)
 				chunkErr.set(fmt.Errorf("chunk %d: %w", chunkNum, err))
 				_ = os.Remove(chunkFile.Name())
+				_ = os.Remove(stdoutFile)
+				if stderrFile != "" {
+					_ = os.Remove(stderrFile)
+				}
 				return
 			}
 
@@ -595,7 +600,7 @@ func (instance *Instance) ProcessDomainStreaming(ctx context.Context, wordlistFi
 		for _, domain := range instance.options.Domains {
 			permutation := text + "." + domain
 			bulkWriter.Append(permutation)
-			permutationCount++
+			permutationCount.Add(1)
 		}
 	}
 
@@ -607,7 +612,7 @@ func (instance *Instance) ProcessDomainStreaming(ctx context.Context, wordlistFi
 		return fmt.Errorf("error reading wordlist: %w", err)
 	}
 
-	gologger.Info().Msgf("Total permutations generated: %d\n", permutationCount)
+	gologger.Info().Msgf("Total permutations generated: %d\n", permutationCount.Load())
 
 	// Perform post-processing steps
 	if instance.options.AutoExtractRootDomains {
@@ -659,7 +664,8 @@ func (instance *Instance) ProcessSubdomainsStreaming(ctx context.Context, subdom
 
 	// Create batcher for streaming subdomains
 	chunkNum := 0
-	subdomainCount := 0
+	// read by the flush callback on the batcher goroutine, written below
+	subdomainCount := atomic.Int64{}
 	chunkErr := &firstError{}
 
 	bulkWriter := batcher.New[string](
@@ -672,7 +678,7 @@ func (instance *Instance) ProcessSubdomainsStreaming(ctx context.Context, subdom
 			}
 
 			gologger.Info().Msgf("Processing chunk %d (%d subdomains, total: %d)\n",
-				chunkNum, len(subdomains), subdomainCount)
+				chunkNum, len(subdomains), subdomainCount.Load())
 
 			// Create temporary chunk file
 			chunkFile, err := os.CreateTemp(instance.options.TempDir, fmt.Sprintf("chunk-%d-", chunkNum))
@@ -704,6 +710,10 @@ func (instance *Instance) ProcessSubdomainsStreaming(ctx context.Context, subdom
 				gologger.Error().Msgf("Could not execute massdns on chunk %d: %s\n", chunkNum, err)
 				chunkErr.set(fmt.Errorf("chunk %d: %w", chunkNum, err))
 				_ = os.Remove(chunkFile.Name())
+				_ = os.Remove(stdoutFile)
+				if stderrFile != "" {
+					_ = os.Remove(stderrFile)
+				}
 				return
 			}
 
@@ -748,7 +758,7 @@ func (instance *Instance) ProcessSubdomainsStreaming(ctx context.Context, subdom
 		}
 
 		bulkWriter.Append(subdomain)
-		subdomainCount++
+		subdomainCount.Add(1)
 	}
 
 	// Stop the batcher and wait for completion
@@ -759,7 +769,7 @@ func (instance *Instance) ProcessSubdomainsStreaming(ctx context.Context, subdom
 		return fmt.Errorf("error reading subdomains: %w", err)
 	}
 
-	gologger.Info().Msgf("Total subdomains processed: %d\n", subdomainCount)
+	gologger.Info().Msgf("Total subdomains processed: %d\n", subdomainCount.Load())
 
 	// Perform post-processing steps
 	if instance.options.AutoExtractRootDomains {
