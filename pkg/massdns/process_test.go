@@ -206,3 +206,41 @@ func TestProcessSubdomainsStreamingCountersAreRaceFree(t *testing.T) {
 		t.Fatalf("expected 50 hostnames in the output, got %d", got)
 	}
 }
+
+// TestFailedChunkRemovesTempFiles checks that a failing massdns run leaves no
+// temporary chunk output files behind in TempDir.
+func TestFailedChunkRemovesTempFiles(t *testing.T) {
+	for _, mode := range []string{"domain", "subdomain"} {
+		t.Run(mode, func(t *testing.T) {
+			instance := newChunkTestInstance(t, filepath.Join(t.TempDir(), "missing-massdns"))
+			instance.options.KeepStderr = true
+
+			var err error
+			if mode == "domain" {
+				wordlist := filepath.Join(t.TempDir(), "words.txt")
+				if writeErr := os.WriteFile(wordlist, []byte("www\n"), 0o600); writeErr != nil {
+					t.Fatalf("could not write wordlist: %s", writeErr)
+				}
+				file, openErr := os.Open(wordlist)
+				if openErr != nil {
+					t.Fatalf("could not open wordlist: %s", openErr)
+				}
+				defer func() { _ = file.Close() }()
+				err = instance.ProcessDomainStreaming(context.Background(), file)
+			} else {
+				err = instance.ProcessSubdomainsStreaming(context.Background(), strings.NewReader("www.example.com\n"))
+			}
+			if err == nil {
+				t.Fatal("expected an error when massdns cannot be executed")
+			}
+
+			matches, globErr := filepath.Glob(filepath.Join(instance.options.TempDir, "massdns-chunk-*"))
+			if globErr != nil {
+				t.Fatalf("could not list temp files: %s", globErr)
+			}
+			if len(matches) != 0 {
+				t.Fatalf("expected no massdns temp files after a failed chunk, found %v", matches)
+			}
+		})
+	}
+}

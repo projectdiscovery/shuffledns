@@ -549,6 +549,10 @@ func (instance *Instance) ProcessDomainStreaming(ctx context.Context, wordlistFi
 				gologger.Error().Msgf("Could not execute massdns on chunk %d: %s\n", chunkNum, err)
 				chunkErr.set(fmt.Errorf("chunk %d: %w", chunkNum, err))
 				_ = os.Remove(chunkFile.Name())
+				_ = os.Remove(stdoutFile)
+				if stderrFile != "" {
+					_ = os.Remove(stderrFile)
+				}
 				return
 			}
 
@@ -706,6 +710,10 @@ func (instance *Instance) ProcessSubdomainsStreaming(ctx context.Context, subdom
 				gologger.Error().Msgf("Could not execute massdns on chunk %d: %s\n", chunkNum, err)
 				chunkErr.set(fmt.Errorf("chunk %d: %w", chunkNum, err))
 				_ = os.Remove(chunkFile.Name())
+				_ = os.Remove(stdoutFile)
+				if stderrFile != "" {
+					_ = os.Remove(stderrFile)
+				}
 				return
 			}
 
