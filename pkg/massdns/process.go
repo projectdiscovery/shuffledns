@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -348,6 +349,9 @@ func (instance *Instance) parseMassDNSOutputFile(tmpFile string, store *store.St
 		return nil
 	}
 
+	var flushErr error
+	var flushErrMu sync.Mutex
+
 	bulkWriter := batcher.New[item](
 		batcher.WithMaxCapacity[item](10000),
 		batcher.WithFlushInterval[item](10*time.Second),
@@ -359,7 +363,11 @@ func (instance *Instance) parseMassDNSOutputFile(tmpFile string, store *store.St
 			}
 			for ip, domains := range ipMap {
 				if err := flushToDisk(ip, domains); err != nil {
-					gologger.Fatal().Msgf("could not update record: %s", err)
+					flushErrMu.Lock()
+					if flushErr == nil {
+						flushErr = err
+					}
+					flushErrMu.Unlock()
 				}
 			}
 		}),
@@ -380,6 +388,10 @@ func (instance *Instance) parseMassDNSOutputFile(tmpFile string, store *store.St
 
 	bulkWriter.Stop()
 	bulkWriter.WaitDone()
+
+	if flushErr != nil {
+		return flushErr
+	}
 
 	if err != nil {
 		return fmt.Errorf("could not parse massdns output: %w", err)

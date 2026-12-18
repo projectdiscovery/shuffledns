@@ -28,3 +28,15 @@ func TestStoreResolvers(t *testing.T) {
 	})
 	require.Equal(t, []string{"1.2.3.4"}, ips)
 }
+
+// A write to a closed store must fail with an error, not panic on the nil
+// maps, so callers can report it.
+func TestStoreWritesAfterCloseFail(t *testing.T) {
+	s, err := New("")
+	require.Nil(t, err)
+	s.Close()
+
+	require.ErrorIs(t, s.Append("1.2.3.4", "a.example.com"), ErrClosed)
+	require.ErrorIs(t, s.Delete("1.2.3.4"), ErrClosed)
+	require.NotPanics(t, func() { s.AppendResolvers("a.example.com", "8.8.8.8") })
+}

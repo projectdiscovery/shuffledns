@@ -51,7 +51,7 @@ Inspired by [massdns](https://github.com/blechschmidt/massdns) by [@blechschmidt
 go install -v github.com/projectdiscovery/shuffledns/cmd/shuffledns@latest
 ```
 
-You still need a resolver list for the default stub mode (e.g. from [dnsvalidator](https://github.com/vortexau/dnsvalidator)) unless you use `-it` / `--iterative`.
+You still need a resolver list for the default stub mode (e.g. from [dnsanity](https://github.com/nil0x42/dnsanity)) unless you use `-it` / `--iterative`.
 
 # Usage
 

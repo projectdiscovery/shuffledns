@@ -21,11 +21,14 @@ func LoadResolversFromFile(file string) ([]string, error) {
 	scanner := bufio.NewScanner(f)
 	for scanner.Scan() {
 		text := strings.TrimSpace(scanner.Text())
-		if text == "" {
+		if text == "" || strings.HasPrefix(text, "#") {
 			continue
 		}
 		// keep an explicit port, default to 53 otherwise (IPv6 safe)
 		servers = append(servers, dnsaddr.WithPort(text))
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, err
 	}
 	return servers, nil
 }

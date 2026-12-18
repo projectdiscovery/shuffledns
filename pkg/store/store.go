@@ -8,9 +8,13 @@
 package store
 
 import (
+	"errors"
 	"sort"
 	"sync"
 )
+
+// ErrClosed is returned by writes to a store that has been closed.
+var ErrClosed = errors.New("store is closed")
 
 // Store is an in-memory storage for ip based deduplication and wildcard removal.
 type Store struct {
@@ -64,6 +68,9 @@ func (s *Store) Append(ip string, hostnames ...string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if s.data == nil {
+		return ErrClosed
+	}
 	hostnameMap, ok := s.data[ip]
 	if !ok {
 		hostnameMap = make(map[string]struct{}, len(hostnames))
@@ -79,6 +86,9 @@ func (s *Store) Append(ip string, hostnames ...string) error {
 func (s *Store) Delete(ip string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.data == nil {
+		return ErrClosed
+	}
 	delete(s.data, ip)
 	return nil
 }
@@ -92,10 +102,14 @@ func (s *Store) Close() {
 }
 
 // AppendResolvers records the resolvers that answered for a hostname. Empty
-// entries are ignored.
+// entries are ignored, as is a write to a closed store.
 func (s *Store) AppendResolvers(hostname string, resolvers ...string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	if s.resolvers == nil {
+		return
+	}
 
 	for _, resolver := range resolvers {
 		if resolver == "" {

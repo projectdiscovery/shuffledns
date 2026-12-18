@@ -69,8 +69,8 @@ func ParseReader(reader io.Reader, onResult OnResultFN) error {
 				if err := onResult(domain, ip, resolver); err != nil {
 					return err
 				}
-				domain, ip, resolver = "", nil, ""
 			}
+			domain, ip, resolver = "", nil, ""
 		} else {
 			// Non empty line represents DNS answer section, we split on space,
 			// iterate over all the parts, and write the answer to the struct.
