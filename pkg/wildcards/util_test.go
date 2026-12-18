@@ -3,35 +3,49 @@ package wildcards
 import (
 	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 )
 
-func TestLoadResolversFromFilePorts(t *testing.T) {
-	dir := t.TempDir()
-	file := filepath.Join(dir, "resolvers.txt")
-	content := "1.1.1.1\n8.8.8.8:53\n9.9.9.9:5353\n2001:4860:4860::8888\n[2001:4860:4860::8844]:53\n\n"
-	if err := os.WriteFile(file, []byte(content), 0644); err != nil {
-		t.Fatalf("could not write resolvers file: %v", err)
+func writeResolvers(t *testing.T, content string) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "resolvers.txt")
+	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
 	}
+	return p
+}
 
-	servers, err := LoadResolversFromFile(file)
+func TestLoadResolversFromFileKeepsExistingPort(t *testing.T) {
+	p := writeResolvers(t, "8.8.8.8\n1.1.1.1:5353\n[2001:4860:4860::8888]:5353\n2001:4860:4860::8888\n")
+	got, err := LoadResolversFromFile(p)
 	if err != nil {
-		t.Fatalf("could not load resolvers: %v", err)
+		t.Fatal(err)
 	}
+	want := []string{"8.8.8.8:53", "1.1.1.1:5353", "[2001:4860:4860::8888]:5353", "[2001:4860:4860::8888]:53"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
 
-	expected := []string{
-		"1.1.1.1:53",
-		"8.8.8.8:53",
-		"9.9.9.9:5353",
-		"[2001:4860:4860::8888]:53",
-		"[2001:4860:4860::8844]:53",
+func TestLoadResolversFromFileTrimsAndSkipsComments(t *testing.T) {
+	p := writeResolvers(t, "  8.8.8.8  \r\n\r\n# cloudflare\r\n1.1.1.1\r\n   \n")
+	got, err := LoadResolversFromFile(p)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if len(servers) != len(expected) {
-		t.Fatalf("expected %d resolvers, got %d: %v", len(expected), len(servers), servers)
+	want := []string{"8.8.8.8:53", "1.1.1.1:53"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %q, want %q", got, want)
 	}
-	for i, server := range servers {
-		if server != expected[i] {
-			t.Errorf("resolver %d: expected %s, got %s", i, expected[i], server)
-		}
+}
+
+func TestLoadResolversFromFileReportsReadError(t *testing.T) {
+	// a line longer than the scanner buffer must surface as an error rather
+	// than silently truncating the resolver list
+	p := writeResolvers(t, "8.8.8.8\n"+strings.Repeat("a", 1<<20)+"\n1.1.1.1\n")
+	if _, err := LoadResolversFromFile(p); err == nil {
+		t.Fatal("expected an error for an unreadable line")
 	}
 }

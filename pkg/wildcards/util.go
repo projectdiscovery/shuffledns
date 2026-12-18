@@ -20,15 +20,22 @@ func LoadResolversFromFile(file string) ([]string, error) {
 	scanner := bufio.NewScanner(f)
 	for scanner.Scan() {
 		text := strings.TrimSpace(scanner.Text())
-		if text == "" {
+		if text == "" || strings.HasPrefix(text, "#") {
 			continue
 		}
-		// keep entries that already carry a port, e.g. 1.1.1.1:53,
-		// otherwise default to port 53
-		if _, _, err := net.SplitHostPort(text); err != nil {
-			text = net.JoinHostPort(strings.Trim(text, "[]"), "53")
-		}
-		servers = append(servers, text)
+		servers = append(servers, withDefaultPort(text))
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, err
 	}
 	return servers, nil
+}
+
+// withDefaultPort adds port 53 to a resolver address that has no port. A bare
+// IPv6 address gets brackets first.
+func withDefaultPort(addr string) string {
+	if _, _, err := net.SplitHostPort(addr); err == nil {
+		return addr
+	}
+	return net.JoinHostPort(strings.Trim(addr, "[]"), "53")
 }

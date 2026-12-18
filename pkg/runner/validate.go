@@ -31,10 +31,38 @@ func (options *Options) validateOptions() error {
 		return fmt.Errorf("could not read resolvers: %w", err)
 	}
 
+	// An explicit massdns path that does not exist used to be noticed only
+	// when the exec failed downstream, where the error is logged and the run
+	// still exits 0 with no output.
+	if options.MassdnsPath != "" && !fileutil.FileExists(options.MassdnsPath) {
+		return fmt.Errorf("massdns binary doesn't exist: %s", options.MassdnsPath)
+	}
+
+	// Non-positive concurrency values are silently accepted: -wt flows into
+	// sizedwaitgroup.New, which treats them as unbounded, and -t/-batch-size
+	// reach massdns and the batcher unchecked.
+	if options.Threads <= 0 {
+		return errors.New("threads must be at least 1")
+	}
+	if options.WildcardThreads <= 0 {
+		return errors.New("wildcard threads must be at least 1")
+	}
+	if options.BatchSize <= 0 {
+		return errors.New("batch-size must be at least 1")
+	}
+	if options.Retries < 0 {
+		return errors.New("retries cannot be negative")
+	}
+
 	switch options.Mode {
 	case "bruteforce":
 		if options.Wordlist == "" {
 			return errors.New("wordlist not specified")
+		}
+		// issue 806: a wordlist that cannot be opened used to surface only as
+		// a logged error deep in the run, and the process still exited 0
+		if !fileutil.FileExists(options.Wordlist) {
+			return fmt.Errorf("wordlist file doesn't exist: %s", options.Wordlist)
 		}
 		if len(options.Domains) == 0 {
 			return errors.New("domain not specified")
@@ -42,6 +70,9 @@ func (options *Options) validateOptions() error {
 	case "resolve":
 		if options.SubdomainsList == "" && !fileutil.HasStdin() {
 			return errors.New("specify subdomains to resolve via flag or stdin")
+		}
+		if options.SubdomainsList != "" && !fileutil.FileExists(options.SubdomainsList) {
+			return fmt.Errorf("subdomains list file doesn't exist: %s", options.SubdomainsList)
 		}
 		// If the optional domain name is not specified, wildcard filtering will be automatically disabled
 		if len(options.Domains) == 0 {
@@ -52,11 +83,17 @@ func (options *Options) validateOptions() error {
 		if options.MassdnsRaw == "" {
 			return errors.New("no massdns input file specified")
 		}
+		if !fileutil.FileExists(options.MassdnsRaw) {
+			return fmt.Errorf("massdns input file doesn't exist: %s", options.MassdnsRaw)
+		}
 		if len(options.Domains) == 0 {
 			return errors.New("domain not specified")
 		}
 	default:
-		return errors.New("execution mode not specified")
+		if options.Mode == "" {
+			return errors.New("execution mode not specified")
+		}
+		return fmt.Errorf("invalid execution mode %q (available: bruteforce, resolve, filter)", options.Mode)
 	}
 
 	return nil
