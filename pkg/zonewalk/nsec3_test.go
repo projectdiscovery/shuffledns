@@ -41,6 +41,49 @@ func buildNSEC3Ring(t *testing.T, apex, salt string, iter uint16, names []string
 	return ring
 }
 
+func TestCrackNSEC3RejectsMixedLargeIterations(t *testing.T) {
+	apex := "example.com."
+	low := &dns.NSEC3{
+		Hdr:        dns.RR_Header{Name: "aaaa." + apex, Rrtype: dns.TypeNSEC3, Class: dns.ClassINET, Ttl: 60},
+		Hash:       dns.SHA1,
+		Iterations: 1,
+		SaltLength: 2,
+		Salt:       "abcd",
+		HashLength: 20,
+		NextDomain: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+	}
+	high := &dns.NSEC3{
+		Hdr:        dns.RR_Header{Name: "bbbb." + apex, Rrtype: dns.TypeNSEC3, Class: dns.ClassINET, Ttl: 60},
+		Hash:       dns.SHA1,
+		Iterations: 65535,
+		SaltLength: 2,
+		Salt:       "abcd",
+		HashLength: 20,
+		NextDomain: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+	}
+	addr, stop := startServer(t, func(w dns.ResponseWriter, r *dns.Msg) {
+		m := new(dns.Msg)
+		m.SetReply(r)
+		m.Rcode = dns.RcodeNameError
+		m.Ns = append(m.Ns, low, high)
+		_ = w.WriteMsg(m)
+	})
+	defer stop()
+
+	res, err := CrackNSEC3(context.Background(), CrackConfig{
+		Zone:       "example.com",
+		Resolvers:  []string{addr},
+		MaxQueries: 1,
+		Candidates: []string{"www"},
+	})
+	if err == nil {
+		t.Fatalf("expected error for 65535 iterations, got result %+v", res)
+	}
+	if !strings.Contains(err.Error(), "iterations") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
 func TestCrackNSEC3(t *testing.T) {
 	apex := "example.com."
 	salt := "deadbeef"

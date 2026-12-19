@@ -74,12 +74,16 @@ func CrackNSEC3(ctx context.Context, cfg CrackConfig) (*CrackResult, error) {
 
 	// harvested NSEC3 records, deduplicated by owner name.
 	harvested := map[string]*dns.NSEC3{}
+	var maxIter uint16
 	collect := func(resp *dns.Msg) int {
 		added := 0
 		for _, rr := range append(append([]dns.RR{}, resp.Answer...), resp.Ns...) {
 			n3, ok := rr.(*dns.NSEC3)
 			if !ok {
 				continue
+			}
+			if n3.Iterations > maxIter {
+				maxIter = n3.Iterations
 			}
 			key := strings.ToLower(n3.Hdr.Name)
 			if _, dup := harvested[key]; !dup {
@@ -124,11 +128,11 @@ func CrackNSEC3(ctx context.Context, cfg CrackConfig) (*CrackResult, error) {
 			continue
 		}
 		collect(resp)
-		// Bail before any expensive Cover/Match on the next iteration if the zone
-		// advertises an abusive iteration count.
-		if res.Iterations > maxNSEC3Iterations {
+		// Bail before any expensive Cover/Match on the next iteration if any
+		// record advertises an abusive iteration count.
+		if maxIter > maxNSEC3Iterations {
 			res.HarvestedHashes = len(harvested)
-			return res, fmt.Errorf("nsec3 iterations %d exceed cap %d; refusing to crack (DoS risk)", res.Iterations, maxNSEC3Iterations)
+			return res, fmt.Errorf("nsec3 iterations %d exceed cap %d; refusing to crack (DoS risk)", maxIter, maxNSEC3Iterations)
 		}
 	}
 	res.HarvestedHashes = len(harvested)
