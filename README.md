@@ -88,7 +88,7 @@ OUTPUT:
 CONFIGURATIONS:
    -m, -massdns string         Deprecated (ignored): massdns binary is not used
    -mcmd, -massdns-cmd string  Deprecated (ignored)
-   -directory string           Temporary directory for enumeration
+   -directory string           Deprecated: storage is in-memory (temporary directory only)
 
 OPTIMIZATIONS:
    -retries int                 Number of retries for dns enumeration (default 5)

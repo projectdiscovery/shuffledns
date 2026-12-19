@@ -21,7 +21,9 @@ type Store struct {
 	mu   sync.RWMutex
 	data map[string]map[string]struct{}
 	// resolvers maps a hostname to the resolvers that answered for it.
-	resolvers map[string]map[string]struct{}
+	resolvers map[string][]string
+	// refs counts how many IPs currently reference each hostname.
+	refs map[string]int
 }
 
 // New creates a new in-memory store. The path argument is accepted for API
@@ -29,7 +31,8 @@ type Store struct {
 func New(_ string) (*Store, error) {
 	return &Store{
 		data:      make(map[string]map[string]struct{}),
-		resolvers: make(map[string]map[string]struct{}),
+		resolvers: make(map[string][]string),
+		refs:      make(map[string]int),
 	}, nil
 }
 
@@ -77,7 +80,11 @@ func (s *Store) Append(ip string, hostnames ...string) error {
 		s.data[ip] = hostnameMap
 	}
 	for _, hostname := range hostnames {
+		if _, exists := hostnameMap[hostname]; exists {
+			continue
+		}
 		hostnameMap[hostname] = struct{}{}
+		s.refs[hostname]++
 	}
 	return nil
 }
@@ -89,7 +96,18 @@ func (s *Store) Delete(ip string) error {
 	if s.data == nil {
 		return ErrClosed
 	}
+	hostnameMap, ok := s.data[ip]
+	if !ok {
+		return nil
+	}
 	delete(s.data, ip)
+	for hostname := range hostnameMap {
+		s.refs[hostname]--
+		if s.refs[hostname] <= 0 {
+			delete(s.refs, hostname)
+			delete(s.resolvers, hostname)
+		}
+	}
 	return nil
 }
 
@@ -99,6 +117,7 @@ func (s *Store) Close() {
 	defer s.mu.Unlock()
 	s.data = nil
 	s.resolvers = nil
+	s.refs = nil
 }
 
 // AppendResolvers records the resolvers that answered for a hostname. Empty
@@ -115,12 +134,17 @@ func (s *Store) AppendResolvers(hostname string, resolvers ...string) {
 		if resolver == "" {
 			continue
 		}
-		resolverMap, ok := s.resolvers[hostname]
-		if !ok {
-			resolverMap = make(map[string]struct{}, 1)
-			s.resolvers[hostname] = resolverMap
+		list := s.resolvers[hostname]
+		seen := false
+		for _, existing := range list {
+			if existing == resolver {
+				seen = true
+				break
+			}
 		}
-		resolverMap[resolver] = struct{}{}
+		if !seen {
+			s.resolvers[hostname] = append(list, resolver)
+		}
 	}
 }
 
@@ -130,14 +154,11 @@ func (s *Store) GetResolvers(hostname string) []string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	resolverMap, ok := s.resolvers[hostname]
-	if !ok || len(resolverMap) == 0 {
+	list, ok := s.resolvers[hostname]
+	if !ok || len(list) == 0 {
 		return nil
 	}
-	resolvers := make([]string, 0, len(resolverMap))
-	for resolver := range resolverMap {
-		resolvers = append(resolvers, resolver)
-	}
+	resolvers := append([]string(nil), list...)
 	sort.Strings(resolvers)
 	return resolvers
 }

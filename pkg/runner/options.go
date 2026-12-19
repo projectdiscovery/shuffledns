@@ -113,7 +113,7 @@ func ParseOptions() *Options {
 	flagSet.CreateGroup("configs", "Configurations",
 		flagSet.StringVarP(&options.MassdnsPath, "massdns", "m", "", "Deprecated: massdns is no longer used (native resolver), flag ignored"),
 		flagSet.StringVarP(&options.MassDnsCmd, "massdns-cmd", "mcmd", "", "Deprecated: massdns is no longer used (native resolver), flag ignored"),
-		flagSet.StringVar(&options.Directory, "directory", "", "Temporary directory for enumeration"),
+		flagSet.StringVar(&options.Directory, "directory", "", "Deprecated: storage is in-memory (temporary directory only)"),
 	)
 
 	flagSet.CreateGroup("optimizations", "Optimizations",

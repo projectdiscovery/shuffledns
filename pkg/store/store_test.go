@@ -29,6 +29,24 @@ func TestStoreResolvers(t *testing.T) {
 	require.Equal(t, []string{"1.2.3.4"}, ips)
 }
 
+func TestStoreDeleteDropsResolvers(t *testing.T) {
+	s, err := New("")
+	require.Nil(t, err)
+	defer s.Close()
+
+	require.NoError(t, s.Append("1.2.3.4", "a.example.com", "shared.example.com"))
+	require.NoError(t, s.Append("5.6.7.8", "shared.example.com"))
+	s.AppendResolvers("a.example.com", "8.8.8.8")
+	s.AppendResolvers("shared.example.com", "1.1.1.1")
+
+	require.NoError(t, s.Delete("1.2.3.4"))
+	require.Nil(t, s.GetResolvers("a.example.com"))
+	require.Equal(t, []string{"1.1.1.1"}, s.GetResolvers("shared.example.com"))
+
+	require.NoError(t, s.Delete("5.6.7.8"))
+	require.Nil(t, s.GetResolvers("shared.example.com"))
+}
+
 // A write to a closed store must fail with an error, not panic on the nil
 // maps, so callers can report it.
 func TestStoreWritesAfterCloseFail(t *testing.T) {
