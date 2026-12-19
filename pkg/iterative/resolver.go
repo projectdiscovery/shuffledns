@@ -40,6 +40,17 @@ var (
 	ErrMaxDepth     = errors.New("iterative: max recursion depth exceeded")
 	ErrNoNameserver = errors.New("iterative: no responsive nameserver for zone")
 	ErrCNAMELoop    = errors.New("iterative: CNAME loop detected")
+	ErrQueryBudget  = errors.New("iterative: query budget exceeded")
+)
+
+const (
+	// maxRecursionQueries caps the total authoritative exchanges one input name
+	// may cost (like BIND's max-recursion-queries), bounding hostile glueless
+	// delegations.
+	maxRecursionQueries = 64
+	// maxGluelessNames bounds how many glueless NS names a single delegation
+	// attempts to resolve per lookup.
+	maxGluelessNames = 4
 )
 
 // QueryInfo describes a single authoritative query for the hooks.
@@ -217,12 +228,22 @@ func (r *Resolver) Resolve(ctx context.Context, name string, qtype uint16) (*res
 // session is a single worker's resolution context: it owns one exchanger
 // (socket) reused across the sequential queries a resolution requires.
 type session struct {
-	r  *Resolver
-	ex exchanger
+	r       *Resolver
+	ex      exchanger
+	queries int // authoritative exchanges used by the current resolution
 }
 
 func (s *session) resolve(ctx context.Context, name string, qtype uint16) (*resolve.Result, error) {
+	s.queries = 0
 	return s.resolveDepth(ctx, name, qtype, 0, map[string]struct{}{})
+}
+
+func (s *session) consumeQuery() error {
+	if s.queries >= maxRecursionQueries {
+		return ErrQueryBudget
+	}
+	s.queries++
+	return nil
 }
 
 func (s *session) resolveDepth(ctx context.Context, name string, qtype uint16, depth int, cnameSeen map[string]struct{}) (*resolve.Result, error) {
@@ -305,6 +326,7 @@ func (s *session) resolveDepth(ctx context.Context, name string, qtype uint16, d
 // response. Glueless nameservers have their addresses resolved on demand.
 func (s *session) queryZone(ctx context.Context, del *delegation, zone, sname string, qtype uint16, depth int) (*dns.Msg, string, error) {
 	order := rand.Perm(len(del.ns))
+	gluelessAttempted := 0
 
 	// first pass: nameservers that already have glue (no extra round trips)
 	for _, gluedOnly := range []bool{true, false} {
@@ -315,8 +337,15 @@ func (s *session) queryZone(ctx context.Context, del *delegation, zone, sname st
 				if gluedOnly {
 					continue
 				}
+				if gluelessAttempted >= maxGluelessNames {
+					continue
+				}
+				gluelessAttempted++
 				// glueless: resolve the nameserver's address from the root.
-				addrs = s.resolveNSAddrs(ctx, ns.name, depth)
+				addrs, err = s.resolveNSAddrs(ctx, ns.name, depth)
+				if err != nil {
+					return nil, "", err
+				}
 				if len(addrs) == 0 {
 					continue
 				}
@@ -329,11 +358,17 @@ func (s *session) queryZone(ctx context.Context, del *delegation, zone, sname st
 				if !ok {
 					continue
 				}
+				if err := s.consumeQuery(); err != nil {
+					return nil, "", err
+				}
 				if s.r.opts.Hooks.OnQuery != nil {
 					s.r.opts.Hooks.OnQuery(QueryInfo{Name: strings.TrimSuffix(sname, "."), Type: qtype, Zone: zone, Server: ap.String(), Depth: depth})
 				}
 				resp, err := s.ex.exchange(ctx, ap, s.newQuery(sname, qtype))
 				if err != nil {
+					if ctx.Err() != nil {
+						return nil, "", ctx.Err()
+					}
 					continue
 				}
 				return resp, ap.String(), nil
@@ -345,9 +380,9 @@ func (s *session) queryZone(ctx context.Context, del *delegation, zone, sname st
 
 // resolveNSAddrs resolves the A (and AAAA when enabled) addresses of a glueless
 // nameserver, bounded by depth to prevent runaway recursion.
-func (s *session) resolveNSAddrs(ctx context.Context, nsName string, depth int) []net.IP {
+func (s *session) resolveNSAddrs(ctx context.Context, nsName string, depth int) ([]net.IP, error) {
 	if depth+1 > s.r.opts.MaxDepth {
-		return nil
+		return nil, nil
 	}
 	var out []net.IP
 	if res, err := s.resolveDepth(ctx, nsName, dns.TypeA, depth+1, map[string]struct{}{}); err == nil {
@@ -356,6 +391,8 @@ func (s *session) resolveNSAddrs(ctx context.Context, nsName string, depth int) 
 				out = append(out, ip)
 			}
 		}
+	} else if errors.Is(err, ErrQueryBudget) {
+		return nil, err
 	}
 	if s.r.opts.IPv6 {
 		if res, err := s.resolveDepth(ctx, nsName, dns.TypeAAAA, depth+1, map[string]struct{}{}); err == nil {
@@ -364,9 +401,11 @@ func (s *session) resolveNSAddrs(ctx context.Context, nsName string, depth int) 
 					out = append(out, ip)
 				}
 			}
+		} else if errors.Is(err, ErrQueryBudget) {
+			return nil, err
 		}
 	}
-	return out
+	return out, nil
 }
 
 // newQuery builds an iterative (RD=0) query message with EDNS0.

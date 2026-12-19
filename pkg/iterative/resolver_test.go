@@ -2,6 +2,7 @@ package iterative
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"testing"
@@ -152,6 +153,38 @@ func TestIterativeCacheReuseReducesQueries(t *testing.T) {
 	}
 	if warm != 1 {
 		t.Fatalf("expected warm path to take exactly 1 query (cached delegation), got %d", warm)
+	}
+}
+
+func TestIterativeGluelessNamesCapped(t *testing.T) {
+	h := newHierarchy()
+	root := h.server("127.0.0.1").authoritative(".")
+	for i := 0; i < 50; i++ {
+		root.delegate("many.com.", memNS{name: fmt.Sprintf("ns%d.missing.net.", i)})
+	}
+	r := newTestResolver(t, h, Hooks{})
+	_, err := r.Resolve(context.Background(), "www.many.com", dns.TypeA)
+	if err == nil {
+		t.Fatal("expected resolution failure")
+	}
+	if got := h.queries.Load(); got > 1+maxGluelessNames {
+		t.Fatalf("resolved too many glueless names: %d queries (cap %d)", got, maxGluelessNames)
+	}
+}
+
+func TestIterativeGluelessQueryBudget(t *testing.T) {
+	h := newHierarchy()
+	root := h.server("127.0.0.1").authoritative(".")
+	for i := 0; i < maxGluelessNames; i++ {
+		root.delegate("a0.", memNS{name: fmt.Sprintf("ns%d.a0.", i)})
+	}
+	r := newTestResolver(t, h, Hooks{})
+	_, err := r.Resolve(context.Background(), "www.a0", dns.TypeA)
+	if !errors.Is(err, ErrQueryBudget) {
+		t.Fatalf("expected ErrQueryBudget, got %v", err)
+	}
+	if got := h.queries.Load(); got > maxRecursionQueries {
+		t.Fatalf("resolution issued %d queries, budget is %d", got, maxRecursionQueries)
 	}
 }
 
