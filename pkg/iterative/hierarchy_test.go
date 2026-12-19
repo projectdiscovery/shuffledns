@@ -142,7 +142,12 @@ func (h *memHierarchy) exchange(ctx context.Context, server netip.AddrPort, msg 
 	if !srv.hasAny(qname) {
 		m.Rcode = dns.RcodeNameError
 	}
-	m.Ns = append(m.Ns, mustRR(fmt.Sprintf("%s 3600 IN SOA ns.%s hostmaster.%s 1 3600 600 86400 60", authZone, authZone, authZone)))
+	soaNS := "ns." + authZone
+	soaHostmaster := "hostmaster." + authZone
+	if authZone == "." {
+		soaNS, soaHostmaster = "ns.", "hostmaster."
+	}
+	m.Ns = append(m.Ns, mustRR(fmt.Sprintf("%s 3600 IN SOA %s %s 1 3600 600 86400 60", authZone, soaNS, soaHostmaster)))
 	return m, nil
 }
 
