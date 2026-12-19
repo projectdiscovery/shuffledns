@@ -188,6 +188,46 @@ func TestIterativeGluelessQueryBudget(t *testing.T) {
 	}
 }
 
+func TestIterativeLameServerFallback(t *testing.T) {
+	h := newHierarchy()
+	h.server("127.0.0.1").authoritative(".").delegate("example.com.",
+		memNS{name: "ns1.example.com.", ip: "127.0.2.0"},
+		memNS{name: "ns2.example.com.", ip: "127.0.3.0"},
+	)
+	good := h.server("127.0.2.0").authoritative("example.com.")
+	h.server("127.0.3.0").authoritative("other.com.")
+	for i := 0; i < 20; i++ {
+		name := fmt.Sprintf("h%d.example.com.", i)
+		good.a(name, "198.51.100.10")
+	}
+	r := newTestResolver(t, h, Hooks{})
+	for i := 0; i < 20; i++ {
+		res, err := r.Resolve(context.Background(), fmt.Sprintf("h%d.example.com", i), dns.TypeA)
+		if err != nil {
+			t.Fatalf("resolve %d: %v", i, err)
+		}
+		if res.Rcode != dns.RcodeSuccess || len(res.A) != 1 || res.A[0] != "198.51.100.10" {
+			t.Fatalf("resolve %d: lame answer not retried: rcode=%d A=%v", i, res.Rcode, res.A)
+		}
+	}
+}
+
+func TestIterativeAllLameFallsBackToReply(t *testing.T) {
+	h := newHierarchy()
+	h.server("127.0.0.1").authoritative(".").delegate("example.com.",
+		memNS{name: "ns.example.com.", ip: "127.0.3.0"},
+	)
+	h.server("127.0.3.0").authoritative("other.com.")
+	r := newTestResolver(t, h, Hooks{})
+	res, err := r.Resolve(context.Background(), "www.example.com", dns.TypeA)
+	if err != nil {
+		t.Fatalf("expected fallback reply, got error: %v", err)
+	}
+	if res.Rcode != dns.RcodeServerFailure {
+		t.Fatalf("expected SERVFAIL fallback, got rcode %d", res.Rcode)
+	}
+}
+
 func TestIterativeStreamConcurrent(t *testing.T) {
 	h := buildTestHierarchy()
 	r := newTestResolver(t, h, Hooks{})

@@ -327,6 +327,8 @@ func (s *session) resolveDepth(ctx context.Context, name string, qtype uint16, d
 func (s *session) queryZone(ctx context.Context, del *delegation, zone, sname string, qtype uint16, depth int) (*dns.Msg, string, error) {
 	order := rand.Perm(len(del.ns))
 	gluelessAttempted := 0
+	var fallback *dns.Msg
+	var fallbackServer string
 
 	// first pass: nameservers that already have glue (no extra round trips)
 	for _, gluedOnly := range []bool{true, false} {
@@ -342,9 +344,10 @@ func (s *session) queryZone(ctx context.Context, del *delegation, zone, sname st
 				}
 				gluelessAttempted++
 				// glueless: resolve the nameserver's address from the root.
-				addrs, err = s.resolveNSAddrs(ctx, ns.name, depth)
-				if err != nil {
-					return nil, "", err
+				var rerr error
+				addrs, rerr = s.resolveNSAddrs(ctx, ns.name, depth)
+				if rerr != nil {
+					return nil, "", rerr
 				}
 				if len(addrs) == 0 {
 					continue
@@ -371,9 +374,21 @@ func (s *session) queryZone(ctx context.Context, del *delegation, zone, sname st
 					}
 					continue
 				}
+				// A lame or misconfigured server answers REFUSED/SERVFAIL for a
+				// zone it does not serve. Keep such a reply as a fallback and try
+				// the next nameserver for a usable (NOERROR/NXDOMAIN) answer.
+				if resp.Rcode != dns.RcodeSuccess && resp.Rcode != dns.RcodeNameError {
+					if fallback == nil {
+						fallback, fallbackServer = resp, ap.String()
+					}
+					continue
+				}
 				return resp, ap.String(), nil
 			}
 		}
+	}
+	if fallback != nil {
+		return fallback, fallbackServer, nil
 	}
 	return nil, "", ErrNoNameserver
 }
