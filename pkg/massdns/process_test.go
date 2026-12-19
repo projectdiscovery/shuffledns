@@ -98,6 +98,70 @@ func TestResolveNamesRecordsResolver(t *testing.T) {
 // no resolver: the server that answers there is an authoritative nameserver,
 // not one from the user's resolver list, so the JSON output must carry no
 // "resolvers" field.
+func TestResumeMidRunKeepsOutput(t *testing.T) {
+	battery, err := simdns.Start(2, simdns.Config{BaseLatency: 20 * time.Millisecond, HitPercent: 100})
+	require.Nil(t, err)
+	defer battery.Stop()
+
+	dir := t.TempDir()
+	resolversFile := filepath.Join(dir, "resolvers.txt")
+	require.Nil(t, os.WriteFile(resolversFile, []byte(strings.Join(battery.Addrs, "\n")+"\n"), 0o600))
+	resumeFile := filepath.Join(dir, "resume.log")
+	outputFile := filepath.Join(dir, "out.txt")
+
+	options := Options{
+		ResolversFile:    resolversFile,
+		OutputFile:       outputFile,
+		Threads:          10,
+		Retries:          2,
+		WildcardsThreads: 4,
+		ResumeFile:       resumeFile,
+	}
+	instance, err := New(options)
+	require.Nil(t, err)
+
+	const total = 100
+	var b strings.Builder
+	for i := 0; i < total; i++ {
+		fmt.Fprintf(&b, "host%d.example.com\n", i)
+	}
+	input := b.String()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stopPolling := make(chan struct{})
+	go func() {
+		for {
+			select {
+			case <-stopPolling:
+				return
+			default:
+			}
+			if data, err := os.ReadFile(resumeFile + ".results"); err == nil && strings.Count(string(data), "\n") >= 20 {
+				cancel()
+				return
+			}
+			time.Sleep(2 * time.Millisecond)
+		}
+	}()
+	_ = instance.ProcessSubdomainsStreaming(ctx, strings.NewReader(input))
+	close(stopPolling)
+
+	instance2, err := New(options)
+	require.Nil(t, err)
+	require.Nil(t, instance2.ProcessSubdomainsStreaming(context.Background(), strings.NewReader(input)))
+
+	data, err := os.ReadFile(outputFile)
+	require.Nil(t, err)
+	got := map[string]struct{}{}
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		if line != "" {
+			got[line] = struct{}{}
+		}
+	}
+	require.Len(t, got, total, "resumed run must keep all results in output")
+}
+
 func TestResolveNamesIterativeOmitsResolvers(t *testing.T) {
 	// A single local server acts as the root and answers every name directly.
 	root, err := simdns.Start(1, simdns.Config{BaseLatency: 200 * time.Microsecond, HitPercent: 100})

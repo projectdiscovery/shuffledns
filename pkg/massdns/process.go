@@ -104,12 +104,22 @@ func (instance *Instance) resolveNames(ctx context.Context, shstore *store.Store
 	}
 
 	var ckpt *checkpoint.Checkpoint
+	var journal *os.File
+	var journalMu sync.Mutex
 	if instance.options.ResumeFile != "" {
 		ckpt, err = checkpoint.Open(instance.options.ResumeFile)
 		if err != nil {
 			return fmt.Errorf("could not open resume checkpoint: %w", err)
 		}
 		defer func() { _ = ckpt.Close() }()
+		if err := replayResumeResults(instance.options.ResumeFile+".results", shstore); err != nil {
+			return fmt.Errorf("could not replay resume results: %w", err)
+		}
+		journal, err = os.OpenFile(instance.options.ResumeFile+".results", os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+		if err != nil {
+			return fmt.Errorf("could not open resume results: %w", err)
+		}
+		defer func() { _ = journal.Close() }()
 		if n := ckpt.Resumed(); n > 0 {
 			gologger.Info().Msgf("Resuming: skipping %d already-completed names\n", n)
 		}
@@ -139,12 +149,12 @@ func (instance *Instance) resolveNames(ctx context.Context, shstore *store.Store
 		}
 	}
 
-	// storeResult is the engine-agnostic result handler: it marks the name done
-	// (for resume), then stores any address answers keyed by IP. Shared by both
-	// the stub resolver and the iterative-from-root resolver.
+	// storeResult is the engine-agnostic result handler: it stores any address
+	// answers keyed by IP, persists the result for resume, then marks the name
+	// done. Shared by both the stub resolver and the iterative-from-root resolver.
 	storeResult := func(name string, rcode int, a, aaaa []string, resolver string) {
-		markDone(name)
 		if rcode != dns.RcodeSuccess {
+			markDone(name)
 			return
 		}
 		ips := a
@@ -152,19 +162,33 @@ func (instance *Instance) resolveNames(ctx context.Context, shstore *store.Store
 			ips = append(append([]string{}, a...), aaaa...)
 		}
 		if len(ips) == 0 {
+			markDone(name)
 			return
 		}
-		stored := false
+		var storedIPs []string
 		for _, ip := range ips {
 			if instance.shouldFilterIP(ip) {
 				continue
 			}
 			_ = shstore.Append(ip, name)
-			stored = true
+			storedIPs = append(storedIPs, ip)
 		}
-		if stored {
-			shstore.AppendResolvers(name, resolverHost(resolver))
+		if len(storedIPs) == 0 {
+			markDone(name)
+			return
 		}
+		host := resolverHost(resolver)
+		shstore.AppendResolvers(name, host)
+		if journal != nil {
+			entry, _ := json.Marshal(resumeResult{Name: name, IPs: storedIPs, Resolver: host})
+			entry = append(entry, '\n')
+			journalMu.Lock()
+			if _, err := journal.Write(entry); err != nil {
+				gologger.Warning().Msgf("could not persist resume result for %s: %v\n", name, err)
+			}
+			journalMu.Unlock()
+		}
+		markDone(name)
 		resolved.Add(1)
 	}
 
@@ -328,6 +352,44 @@ type item struct {
 	ip       string
 	domain   string
 	resolver string
+}
+
+type resumeResult struct {
+	Name     string   `json:"name"`
+	IPs      []string `json:"ips"`
+	Resolver string   `json:"resolver,omitempty"`
+}
+
+// replayResumeResults rebuilds the store from a resumed run's persisted
+// results. A missing file means this is a fresh run.
+func replayResumeResults(path string, st *store.Store) error {
+	f, err := os.Open(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	scanner := bufio.NewScanner(f)
+	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		var entry resumeResult
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			continue
+		}
+		for _, ip := range entry.IPs {
+			_ = st.Append(ip, entry.Name)
+		}
+		if entry.Resolver != "" {
+			st.AppendResolvers(entry.Name, entry.Resolver)
+		}
+	}
+	return scanner.Err()
 }
 
 // resolverHost returns the resolver address without its port, e.g.
