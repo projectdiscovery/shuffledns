@@ -17,6 +17,19 @@ func (options *Options) validateOptions() error {
 		return errors.New("both verbose and silent mode specified")
 	}
 
+	if options.MassdnsPath != "" {
+		gologger.Warning().Msg("-m/-massdns is deprecated and ignored; the native resolver is always used")
+	}
+	if options.MassDnsCmd != "" {
+		gologger.Warning().Msg("-mcmd/-massdns-cmd is deprecated and ignored; the native resolver is always used")
+	}
+	if options.KeepStderr {
+		gologger.Warning().Msg("-retain-stderr is deprecated and ignored; the native resolver is always used")
+	}
+	if options.BatchSize != DefaultBatchSize {
+		gologger.Warning().Msg("-batch-size is deprecated and ignored; the native resolver streams results")
+	}
+
 	// Iterative mode recurses from the root servers and needs no resolver list.
 	// For the stub-resolver path, a non-empty resolver file is required.
 	if !options.Iterative {
