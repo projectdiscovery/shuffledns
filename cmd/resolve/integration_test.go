@@ -252,3 +252,60 @@ func TestResumeSkipsCompleted(t *testing.T) {
 		t.Fatalf("resume run should skip all completed names, but resolved %d", got)
 	}
 }
+
+// TestResumeKeepsOutputOnCrash kills the process after the checkpoint has
+// flushed completions and resumes it, checking that every name reaches the
+// output file even though the process never exited cleanly.
+func TestResumeKeepsOutputOnCrash(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping binary build in -short mode")
+	}
+	battery, err := simdns.Start(4, simdns.Config{BaseLatency: 10 * time.Millisecond, HitPercent: 100})
+	if err != nil {
+		t.Fatalf("simdns.Start: %v", err)
+	}
+	defer battery.Stop()
+
+	bin := buildResolve(t)
+	resolversFile := writeResolversFile(t, battery.Addrs)
+	dir := t.TempDir()
+	resumeFile := filepath.Join(dir, "resume.log")
+	outputFile := filepath.Join(dir, "out.txt")
+	const total = 3000
+	names := benchNames(total)
+
+	args := []string{"-r", resolversFile, "-t", "A", "-o", "Snl", "-timeout", "1s", "-s", "100", "-resume", resumeFile, "-w", outputFile}
+	cmd := exec.Command(bin, args...)
+	cmd.Stdin = strings.NewReader(names)
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if data, err := os.ReadFile(resumeFile); err == nil && strings.Count(string(data), "\n") >= 1024 {
+			break
+		}
+		if time.Now().After(deadline) {
+			_ = cmd.Process.Kill()
+			t.Fatal("checkpoint did not reach 1024 entries before deadline")
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	_ = cmd.Process.Kill()
+	_ = cmd.Wait()
+
+	resume := exec.Command(bin, args...)
+	resume.Stdin = strings.NewReader(names)
+	if out, err := resume.CombinedOutput(); err != nil {
+		t.Fatalf("resume failed: %v\n%s", err, out)
+	}
+
+	data, err := os.ReadFile(outputFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := resolvedNames(string(data))
+	if len(got) != total {
+		t.Fatalf("output after resume has %d of %d names", len(got), total)
+	}
+}

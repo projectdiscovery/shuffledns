@@ -102,7 +102,7 @@ func main() {
 		FilterRcodes:  splitCSV(cfg.filter),
 		IgnoreRcodes:  splitCSV(cfg.ignore),
 		OnlyQueryType: cfg.onlyType,
-		FlushEach:     cfg.flush,
+		FlushEach:     cfg.flush || cfg.resume != "",
 	})
 	if err != nil {
 		fatal("invalid output format: %v", err)
@@ -131,14 +131,18 @@ func main() {
 	}
 
 	onResult := func(r resolve.Result) {
-		markDone(r.Name)
 		if err := writer.Write(r); err != nil {
 			_, _ = fmt.Fprintf(errOut, "write error: %v\n", err)
+			return
 		}
+		markDone(r.Name)
 	}
 	onError := func(name string, err error) {
+		if werr := writer.WriteFailure(name, qtype, "resolution failed"); werr != nil {
+			_, _ = fmt.Fprintf(errOut, "write error: %v\n", werr)
+			return
+		}
 		markDone(name)
-		_ = writer.WriteFailure(name, qtype, "resolution failed")
 		if err != nil && !cfg.quiet {
 			_, _ = fmt.Fprintf(errOut, "%s: %v\n", name, err)
 		}
