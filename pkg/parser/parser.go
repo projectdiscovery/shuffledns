@@ -3,15 +3,16 @@ package parser
 import (
 	"bufio"
 	"io"
+	"net"
 	"os"
 	"strconv"
 	"strings"
 )
 
 // OnResultFN is the callback invoked for each parsed DNS reply.
-// resolver is the IP address (without port) of the resolver that
-// answered the query when massdns was run with the `r` simple
-// output flag (-o Snlr). When the metadata line is missing
+// resolver is the address (with any non-default port kept) of the
+// resolver that answered the query when massdns was run with the `r`
+// simple output flag (-o Snlr). When the metadata line is missing
 // resolver will be an empty string.
 type OnResultFN func(domain string, ip []string, resolver string) error
 
@@ -154,24 +155,12 @@ func parseResolverFromMetaLine(parts []string) (string, bool) {
 		return "", false
 	}
 
-	addr := parts[0]
-	var ip string
-	if strings.HasPrefix(addr, "[") {
-		end := strings.Index(addr, "]")
-		if end <= 1 {
-			return "", false
-		}
-		ip = addr[1:end]
-	} else {
-		idx := strings.LastIndex(addr, ":")
-		if idx <= 0 {
-			return "", false
-		}
-		ip = addr[:idx]
-	}
-
-	if ip == "" {
+	host, port, err := net.SplitHostPort(parts[0])
+	if err != nil || host == "" || port == "" {
 		return "", false
 	}
-	return ip, true
+	if port == "53" {
+		return host, true
+	}
+	return net.JoinHostPort(host, port), true
 }

@@ -121,6 +121,19 @@ docs.bugbounty.com. A 185.199.111.153`
 	require.Equal(t, "2001:4860:4860::8888", resolver)
 }
 
+func TestParserParseWithResolverMetaKeepsCustomPort(t *testing.T) {
+	sampleData := `127.0.0.1:5353 1734567890 NOERROR docs.bugbounty.com.  A
+docs.bugbounty.com. A 185.199.111.153`
+
+	var resolver string
+	err := ParseReader(strings.NewReader(sampleData), func(domain string, ip []string, r string) error {
+		resolver = r
+		return nil
+	})
+	require.Nil(t, err, "Could not parse sample data")
+	require.Equal(t, "127.0.0.1:5353", resolver)
+}
+
 func TestParserResetsStateAfterReferral(t *testing.T) {
 	for _, separator := range []string{"\n\n", "\n\n\n"} {
 		t.Run(strings.ReplaceAll(separator, "\n", "newline"), func(t *testing.T) {

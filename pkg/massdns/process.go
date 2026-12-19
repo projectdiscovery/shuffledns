@@ -392,13 +392,21 @@ func replayResumeResults(path string, st *store.Store) error {
 	return scanner.Err()
 }
 
-// resolverHost returns the resolver address without its port, e.g.
-// "8.8.8.8:53" -> "8.8.8.8" and "[2001:db8::1]:53" -> "2001:db8::1".
+// resolverHost returns the resolver address with the default port omitted, e.g.
+// "8.8.8.8:53" -> "8.8.8.8", while a custom port is kept so resolvers on the
+// same host stay distinguishable.
 func resolverHost(resolver string) string {
-	if host, _, err := net.SplitHostPort(resolver); err == nil {
+	if resolver == "" {
+		return ""
+	}
+	host, port, err := net.SplitHostPort(resolver)
+	if err != nil {
+		return strings.Trim(resolver, "[]")
+	}
+	if port == "53" {
 		return host
 	}
-	return strings.Trim(resolver, "[]")
+	return net.JoinHostPort(host, port)
 }
 
 // parseMassDNSOutputFile parses a raw massdns output file (used by the

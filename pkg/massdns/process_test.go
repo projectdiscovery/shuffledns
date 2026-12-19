@@ -20,6 +20,8 @@ func TestResolverHost(t *testing.T) {
 	require.Equal(t, "8.8.8.8", resolverHost("8.8.8.8"))
 	require.Equal(t, "2001:db8::1", resolverHost("[2001:db8::1]:53"))
 	require.Equal(t, "2001:db8::1", resolverHost("2001:db8::1"))
+	require.Equal(t, "127.0.0.1:5353", resolverHost("127.0.0.1:5353"))
+	require.Equal(t, "[2001:db8::1]:5353", resolverHost("[2001:db8::1]:5353"))
 	require.Equal(t, "", resolverHost(""))
 }
 
@@ -68,9 +70,21 @@ func TestResolveNamesRecordsResolver(t *testing.T) {
 			}
 		})
 		require.NotEmpty(t, stored)
-		for hostname := range stored {
-			require.Equal(t, []string{"127.0.0.1"}, shstore.GetResolvers(hostname), hostname)
+		allowed := map[string]struct{}{}
+		for _, addr := range battery.Addrs {
+			allowed[resolverHost(addr)] = struct{}{}
 		}
+		seenCustomPort := false
+		for hostname := range stored {
+			resolvers := shstore.GetResolvers(hostname)
+			require.Len(t, resolvers, 1, hostname)
+			_, ok := allowed[resolvers[0]]
+			require.True(t, ok, "unexpected resolver %q for %s", resolvers[0], hostname)
+			if strings.Contains(resolvers[0], ":") {
+				seenCustomPort = true
+			}
+		}
+		require.True(t, seenCustomPort, "custom resolver ports must be kept")
 
 		require.Nil(t, instance.writeOutput(shstore))
 		data, err := os.ReadFile(outputFile)
@@ -88,7 +102,7 @@ func TestResolveNamesRecordsResolver(t *testing.T) {
 				Resolvers []string `json:"resolvers"`
 			}
 			require.Nil(t, json.Unmarshal([]byte(line), &record), line)
-			require.Equal(t, fmt.Sprintf(`{"hostname":%q,"resolvers":["127.0.0.1"]}`, record.Hostname), line)
+			require.Equal(t, shstore.GetResolvers(record.Hostname), record.Resolvers, line)
 		}
 		shstore.Close()
 	}
