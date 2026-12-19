@@ -175,11 +175,24 @@ func TestIterativeGluelessNamesCapped(t *testing.T) {
 func TestIterativeGluelessQueryBudget(t *testing.T) {
 	h := newHierarchy()
 	root := h.server("127.0.0.1").authoritative(".")
-	for i := 0; i < maxGluelessNames; i++ {
-		root.delegate("a0.", memNS{name: fmt.Sprintf("ns%d.a0.", i)})
+	// Each zone delegates to four glueless nameservers one level deeper, so a
+	// single resolution branches exponentially until the query budget stops it.
+	zones := []string{"z0."}
+	for level := 0; level < 5; level++ {
+		var next []string
+		for zi, zone := range zones {
+			nss := make([]memNS, 0, 4)
+			for b := 0; b < 4; b++ {
+				child := fmt.Sprintf("z%d_%d_%d.", level+1, zi, b)
+				next = append(next, child)
+				nss = append(nss, memNS{name: "ns." + child})
+			}
+			root.delegate(zone, nss...)
+		}
+		zones = next
 	}
 	r := newTestResolver(t, h, Hooks{})
-	_, err := r.Resolve(context.Background(), "www.a0", dns.TypeA)
+	_, err := r.Resolve(context.Background(), "www.z0", dns.TypeA)
 	if !errors.Is(err, ErrQueryBudget) {
 		t.Fatalf("expected ErrQueryBudget, got %v", err)
 	}
