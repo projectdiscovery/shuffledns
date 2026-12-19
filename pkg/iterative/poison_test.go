@@ -56,6 +56,33 @@ func TestReferralMustBeCloser(t *testing.T) {
 	}
 }
 
+func TestReferralUpwardRejected(t *testing.T) {
+	r, _ := New(Options{RootServers: []string{"127.0.0.1"}})
+	resp := new(dns.Msg)
+	resp.Ns = []dns.RR{mustRR("example.com. 3600 IN NS ns.example.com.")}
+	s := &session{r: r}
+	if child := s.parseReferral(resp, "sub.example.com.", "www.example.com."); child != nil {
+		t.Fatalf("upward referral to example.com. should be rejected, got %#v", child)
+	}
+}
+
+func TestReferralGlueMustBeInChildBailiwick(t *testing.T) {
+	r, _ := New(Options{RootServers: []string{"127.0.0.1"}})
+	resp := new(dns.Msg)
+	resp.Ns = []dns.RR{mustRR("example.com. 3600 IN NS ns.evil.org.")}
+	resp.Extra = []dns.RR{mustRR("ns.evil.org. 3600 IN A 6.6.6.6")}
+	s := &session{r: r}
+	child := s.parseReferral(resp, "com.", "www.example.com.")
+	if child == nil {
+		t.Fatal("expected referral for example.com.")
+	}
+	for _, ns := range child.ns {
+		if len(ns.addrs) != 0 {
+			t.Fatalf("accepted out-of-child-bailiwick glue %v for %s", ns.addrs, ns.name)
+		}
+	}
+}
+
 func TestCNAMELoopDetected(t *testing.T) {
 	h := newHierarchy()
 	h.server("127.0.0.1").authoritative(".").delegate("com.", memNS{name: "ns.com.", ip: "127.0.2.0"})

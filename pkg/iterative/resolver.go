@@ -517,8 +517,9 @@ func (s *session) parseReferral(resp *dns.Msg, parentZone, sname string) *delega
 		default:
 			continue
 		}
-		// accept glue only within the parent zone's bailiwick (anti-poisoning).
-		if !inBailiwick(name, parentZone) {
+		// accept glue only within the delegated child zone's bailiwick
+		// (anti-poisoning).
+		if !inBailiwick(name, child) {
 			continue
 		}
 		glue[name] = append(glue[name], ip)
