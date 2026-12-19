@@ -82,6 +82,24 @@ func TestExpandCIDRv6TooLarge(t *testing.T) {
 	}
 }
 
+func TestExpandRangeV6TooLarge(t *testing.T) {
+	err := Expand([]string{"2001:db8::-2001:db8::ffff:ffff:ffff:ffff"}, func(string) bool { return true })
+	if err == nil {
+		t.Fatal("expected error for oversized IPv6 range")
+	}
+}
+
+func TestExpandRangeV6AtLimit(t *testing.T) {
+	count := 0
+	err := Expand([]string{"2001:db8::-2001:db8::ffff"}, func(string) bool {
+		count++
+		return count < 2
+	})
+	if err != nil {
+		t.Fatalf("65536-address range rejected: %v", err)
+	}
+}
+
 func TestEarlyStop(t *testing.T) {
 	count := 0
 	err := Expand([]string{"10.0.0.0/8"}, func(string) bool {

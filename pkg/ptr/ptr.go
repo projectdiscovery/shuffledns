@@ -9,7 +9,9 @@
 package ptr
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
 	"fmt"
 	"net"
 	"strings"
@@ -20,6 +22,9 @@ import (
 // minIPv6Prefix bounds IPv6 CIDR expansion so a careless /32 doesn't try to
 // enumerate an astronomically large space. /112 is 65536 addresses.
 const minIPv6Prefix = 112
+
+// maxIPv6Range is the largest number of addresses one IPv6 range may span.
+const maxIPv6Range = 1 << 16
 
 // ReverseName returns the reverse-DNS name (in-addr.arpa / ip6.arpa) for ip.
 func ReverseName(ip net.IP) (string, error) {
@@ -93,6 +98,12 @@ func expandRange(t string, emit func(string) bool) (bool, error) {
 	}
 	if compareBytes(start, end) > 0 {
 		return false, fmt.Errorf("range %q start is after end", t)
+	}
+	if !sv4 {
+		if !bytes.Equal(start[:8], end[:8]) ||
+			binary.BigEndian.Uint64(end[8:])-binary.BigEndian.Uint64(start[8:]) >= maxIPv6Range {
+			return false, fmt.Errorf("IPv6 range %q too large; at most %d addresses", t, maxIPv6Range)
+		}
 	}
 	cur := dupIP(start)
 	for {
