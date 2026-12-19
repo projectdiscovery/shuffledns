@@ -45,7 +45,7 @@ type Options struct {
 	FilterInternalIPs      bool // FilterInternalIPs controls whether to filter out internal/private IP addresses
 
 	// Native resolver tuning (see pkg/resolve).
-	QueryType           string // DNS record type to resolve (A, AAAA, CNAME, ...). Default A.
+	QueryType           string // DNS record type to resolve (A, AAAA). Default A.
 	BatchMode           string // sendmmsg/recvmmsg batching: off | on | adaptive
 	SocketCount         int    // UDP sockets per run (0 = scale to cores)
 	UDPSize             int    // EDNS0 advertised UDP payload size (0 = default 1232; <512 disables)
@@ -126,7 +126,7 @@ func ParseOptions() *Options {
 	)
 
 	flagSet.CreateGroup("resolver", "Resolver",
-		flagSet.StringVarP(&options.QueryType, "type", "rt", "A", "DNS record type to resolve (A, AAAA, CNAME, NS, PTR, MX, TXT, SOA)"),
+		flagSet.StringVarP(&options.QueryType, "type", "rt", "A", "DNS record type to resolve (A, AAAA)"),
 		flagSet.StringVarP(&options.BatchMode, "batch-mode", "bm", "off", "sendmmsg/recvmmsg batching: off | on | adaptive (Linux)"),
 		flagSet.IntVarP(&options.SocketCount, "socket-count", "sc", 0, "UDP sockets per run (0 = scale to cores)"),
 		flagSet.IntVar(&options.UDPSize, "udp-size", 0, "EDNS0 UDP payload size (0 = 1232; <512 disables EDNS0)"),

@@ -97,7 +97,7 @@ OPTIMIZATIONS:
    -filter-internal-ips         Filter out internal/private IP addresses
 
 RESOLVER:
-   -rt, -type string              DNS record type (A, AAAA, CNAME, NS, PTR, MX, TXT, SOA)
+   -rt, -type string              DNS record type (A, AAAA)
    -bm, -batch-mode string        sendmmsg/recvmmsg: off | on | adaptive (Linux, default off)
    -sc, -socket-count int         UDP sockets per run (0 = scale to cores)
    -udp-size int                  EDNS0 UDP payload size (0 = 1232)
