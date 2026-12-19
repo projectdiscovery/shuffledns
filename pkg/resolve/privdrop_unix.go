@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os/user"
 	"strconv"
+	"syscall"
 
 	"golang.org/x/sys/unix"
 )
@@ -38,7 +39,7 @@ func DropPrivileges(username, groupname string, keepRoot bool) error {
 	// Drop root's supplementary groups before setgid/setuid; otherwise the
 	// process keeps root's group memberships after the drop (a classic
 	// incomplete-privilege-drop gap). Must happen while still privileged.
-	if err := unix.Setgroups([]int{gid}); err != nil {
+	if err := syscall.Setgroups([]int{gid}); err != nil {
 		return fmt.Errorf("setgroups(%s): %w", groupname, err)
 	}
 	if err := unix.Setgid(gid); err != nil {

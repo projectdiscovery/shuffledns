@@ -31,19 +31,16 @@ func newLimiter(qps int) *limiter {
 }
 
 func (l *limiter) start(ctx context.Context) {
-	// refill in small slices to smooth out bursts
-	slices := 100
-	perTick := l.qps / slices
-	if perTick < 1 {
-		perTick = 1
-		slices = l.qps
-	}
-	interval := time.Second / time.Duration(slices)
+	// refill about 100 times a second to smooth out bursts; derive the tick
+	// from qps so the rate isn't rounded down to a multiple of 100
+	perTick := max(1, l.qps/100)
+	interval := time.Second * time.Duration(perTick) / time.Duration(l.qps)
 	if interval <= 0 {
 		interval = time.Millisecond
 	}
 
 	go func() {
+		defer close(l.tokens) // unblock take() once refilling stops
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {

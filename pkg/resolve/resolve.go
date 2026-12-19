@@ -63,8 +63,9 @@ type Options struct {
 	Resolvers []string
 	// QueryType is the dns record type to request (default dns.TypeA).
 	QueryType uint16
-	// MaxRetries is the number of times a query is retransmitted (to a
-	// rotated resolver) before giving up. Default 3.
+	// MaxRetries is the total number of attempts per query, including the
+	// first send. Retransmits go to a rotated resolver unless Sticky is set.
+	// Default 3.
 	MaxRetries int
 	// Timeout is the per-attempt timeout before retransmission. Default 4s.
 	Timeout time.Duration
@@ -388,6 +389,9 @@ func New(opts Options) (*Client, error) {
 	}
 	if opts.UDPSize == 0 {
 		opts.UDPSize = defaultUDPSize
+	}
+	if opts.UDPSize > 4096 {
+		opts.UDPSize = 4096
 	}
 
 	resolvers := make([]string, 0, len(opts.Resolvers))
@@ -719,7 +723,7 @@ func (c *Client) pickSocket(addr *net.UDPAddr) *socket {
 	if len(pool) == 0 {
 		return nil
 	}
-	return pool[int(c.sockIdx.Add(1)-1)%len(pool)]
+	return pool[(c.sockIdx.Add(1)-1)%uint64(len(pool))]
 }
 
 func (c *Client) acquire(ctx context.Context) error {
@@ -751,7 +755,7 @@ func (c *Client) pickResolver(attempt, prevIdx int) int {
 	}
 	// predictable: sequential assignment across the pool (massdns --predictable).
 	if c.predictable {
-		return int(c.predSeq.Add(1)-1) % len(c.resolvers)
+		return int((c.predSeq.Add(1) - 1) % uint64(len(c.resolvers)))
 	}
 	// health scoring de-weights failing resolvers via power-of-two-choices.
 	if c.health != nil {
@@ -1447,8 +1451,8 @@ func (c *Client) crossVerify(q *query, res Result) {
 
 // otherResolver returns a resolver index different from idx (best effort).
 func (c *Client) otherResolver(idx int) int {
-	if len(c.resolvers) == 1 {
-		return idx
+	if idx < 0 || len(c.resolvers) <= 1 {
+		return 0 // idx is -1 for a per-name (extended-input) resolver
 	}
 	for {
 		if j := rand.IntN(len(c.resolvers)); j != idx {

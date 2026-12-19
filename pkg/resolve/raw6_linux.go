@@ -30,6 +30,9 @@ func openRawUDPv6() (int, error) {
 
 func closeRawFD(fd int) {
 	if fd >= 0 {
+		// close alone doesn't wake a reader blocked in recvfrom on Linux;
+		// shutdown does.
+		_ = unix.Shutdown(fd, unix.SHUT_RDWR)
 		_ = unix.Close(fd)
 	}
 }

@@ -393,6 +393,260 @@ func TestSingleFamilySockets(t *testing.T) {
 	c.Close()
 }
 
+// TestRunCancelsUnderQPS checks that cancelling the context unblocks a
+// dispatcher waiting for a limiter token.
+func TestRunCancelsUnderQPS(t *testing.T) {
+	client, err := New(Options{
+		Resolvers:   []string{"127.0.0.1:53"},
+		Concurrency: 1,
+		SocketCount: 1,
+		Timeout:     time.Second,
+		QPS:         1,
+	})
+	require.NoError(t, err)
+	defer client.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	input := make(chan string, 1)
+	input <- "a.example.com"
+	close(input)
+	go func() {
+		time.Sleep(20 * time.Millisecond)
+		cancel()
+	}()
+	done := make(chan error, 1)
+	go func() { done <- client.Run(ctx, input) }()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Run did not return after context cancellation under QPS limit")
+	}
+}
+
+// TestCrossCheckSingleResolverExtendedInput checks that a per-name resolver
+// from extended input does not panic cross verification with one global
+// resolver.
+func TestCrossCheckSingleResolverExtendedInput(t *testing.T) {
+	zone := map[string]string{"a.example.com.": "1.1.1.1"}
+	addr, stop := startTestServer(t, zone)
+	defer stop()
+
+	var mu sync.Mutex
+	var got []string
+	client, err := New(Options{
+		Resolvers:     []string{addr},
+		Concurrency:   4,
+		SocketCount:   1,
+		Timeout:       time.Second,
+		MaxRetries:    1,
+		ExtendedInput: true,
+		CrossCheck:    true,
+		OnResult: func(r Result) {
+			mu.Lock()
+			got = append(got, r.A...)
+			mu.Unlock()
+		},
+	})
+	require.NoError(t, err)
+	defer client.Close()
+
+	input := make(chan string, 1)
+	input <- "a.example.com " + addr
+	close(input)
+	require.NoError(t, client.Run(context.Background(), input))
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Equal(t, []string{"1.1.1.1"}, got)
+}
+
+// TestVerifyIgnoresWrongSource checks that a reply from another source port is
+// ignored while the genuine reply from the queried resolver is accepted.
+func TestVerifyIgnoresWrongSource(t *testing.T) {
+	spoofConn, err := net.ListenPacket("udp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer func() { _ = spoofConn.Close() }()
+
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	require.NoError(t, err)
+	handler := dns.HandlerFunc(func(w dns.ResponseWriter, r *dns.Msg) {
+		clientAddr := w.RemoteAddr().(*net.UDPAddr)
+		spoof := new(dns.Msg)
+		spoof.SetReply(r)
+		rr, _ := dns.NewRR(fmt.Sprintf("%s 60 IN A 6.6.6.6", r.Question[0].Name))
+		spoof.Answer = []dns.RR{rr}
+		if packet, err := spoof.Pack(); err == nil {
+			_, _ = spoofConn.WriteTo(packet, clientAddr)
+		}
+		time.Sleep(20 * time.Millisecond)
+		reply := new(dns.Msg)
+		reply.SetReply(r)
+		rr, _ = dns.NewRR(fmt.Sprintf("%s 60 IN A 1.1.1.1", r.Question[0].Name))
+		reply.Answer = []dns.RR{rr}
+		_ = w.WriteMsg(reply)
+	})
+	srv := &dns.Server{PacketConn: pc, Handler: handler}
+	go func() { _ = srv.ActivateAndServe() }()
+	defer func() { _ = srv.Shutdown() }()
+	time.Sleep(50 * time.Millisecond)
+
+	var mu sync.Mutex
+	var got []string
+	client, err := New(Options{
+		Resolvers:   []string{pc.LocalAddr().String()},
+		Concurrency: 1,
+		SocketCount: 1,
+		Timeout:     time.Second,
+		MaxRetries:  1,
+		OnResult: func(r Result) {
+			mu.Lock()
+			got = append(got, r.A...)
+			mu.Unlock()
+		},
+	})
+	require.NoError(t, err)
+	defer client.Close()
+
+	input := make(chan string, 1)
+	input <- "a.example.com"
+	close(input)
+	require.NoError(t, client.Run(context.Background(), input))
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Equal(t, []string{"1.1.1.1"}, got)
+}
+
+// TestVerifyIgnoresMismatchedQuestion checks that a reply whose question name
+// differs from the query is ignored in favor of the genuine reply.
+func TestVerifyIgnoresMismatchedQuestion(t *testing.T) {
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	require.NoError(t, err)
+	handler := dns.HandlerFunc(func(w dns.ResponseWriter, r *dns.Msg) {
+		wrong := new(dns.Msg)
+		wrong.SetReply(r)
+		wrong.Question[0].Name = "other.example.com."
+		rr, _ := dns.NewRR(fmt.Sprintf("%s 60 IN A 6.6.6.6", r.Question[0].Name))
+		wrong.Answer = []dns.RR{rr}
+		_ = w.WriteMsg(wrong)
+		time.Sleep(20 * time.Millisecond)
+		reply := new(dns.Msg)
+		reply.SetReply(r)
+		rr, _ = dns.NewRR(fmt.Sprintf("%s 60 IN A 1.1.1.1", r.Question[0].Name))
+		reply.Answer = []dns.RR{rr}
+		_ = w.WriteMsg(reply)
+	})
+	srv := &dns.Server{PacketConn: pc, Handler: handler}
+	go func() { _ = srv.ActivateAndServe() }()
+	defer func() { _ = srv.Shutdown() }()
+	time.Sleep(50 * time.Millisecond)
+
+	var mu sync.Mutex
+	var got []string
+	client, err := New(Options{
+		Resolvers:   []string{pc.LocalAddr().String()},
+		Concurrency: 1,
+		SocketCount: 1,
+		Timeout:     time.Second,
+		MaxRetries:  1,
+		OnResult: func(r Result) {
+			mu.Lock()
+			got = append(got, r.A...)
+			mu.Unlock()
+		},
+	})
+	require.NoError(t, err)
+	defer client.Close()
+
+	input := make(chan string, 1)
+	input <- "a.example.com"
+	close(input)
+	require.NoError(t, client.Run(context.Background(), input))
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Equal(t, []string{"1.1.1.1"}, got)
+}
+
+// TestTruncatedUDPFallsBackToTCP checks that a truncated UDP reply is
+// re-resolved over TCP and the full answer is delivered.
+func TestTruncatedUDPFallsBackToTCP(t *testing.T) {
+	tcpListener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	addr := tcpListener.Addr().String()
+	pc, err := net.ListenPacket("udp", addr)
+	require.NoError(t, err)
+
+	startedTCP := make(chan struct{})
+	startedUDP := make(chan struct{})
+	tcpSrv := &dns.Server{
+		Listener:          tcpListener,
+		NotifyStartedFunc: func() { close(startedTCP) },
+		Handler: dns.HandlerFunc(func(w dns.ResponseWriter, r *dns.Msg) {
+			reply := new(dns.Msg)
+			reply.SetReply(r)
+			rr, _ := dns.NewRR(fmt.Sprintf("%s 60 IN A 1.1.1.1", r.Question[0].Name))
+			reply.Answer = []dns.RR{rr}
+			_ = w.WriteMsg(reply)
+		}),
+	}
+	udpSrv := &dns.Server{
+		PacketConn:        pc,
+		NotifyStartedFunc: func() { close(startedUDP) },
+		Handler: dns.HandlerFunc(func(w dns.ResponseWriter, r *dns.Msg) {
+			reply := new(dns.Msg)
+			reply.SetReply(r)
+			reply.Truncated = true
+			_ = w.WriteMsg(reply)
+		}),
+	}
+	go func() { _ = tcpSrv.ActivateAndServe() }()
+	go func() { _ = udpSrv.ActivateAndServe() }()
+	<-startedTCP
+	<-startedUDP
+	defer func() { _ = tcpSrv.Shutdown() }()
+	defer func() { _ = udpSrv.Shutdown() }()
+
+	var mu sync.Mutex
+	var got []Result
+	client, err := New(Options{
+		Resolvers:   []string{addr},
+		Concurrency: 1,
+		SocketCount: 1,
+		Timeout:     time.Second,
+		MaxRetries:  1,
+		OnResult: func(r Result) {
+			mu.Lock()
+			got = append(got, r)
+			mu.Unlock()
+		},
+	})
+	require.NoError(t, err)
+	defer client.Close()
+
+	input := make(chan string, 1)
+	input <- "a.example.com"
+	close(input)
+	require.NoError(t, client.Run(context.Background(), input))
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Len(t, got, 1)
+	require.True(t, got[0].TCP)
+	require.Equal(t, []string{"1.1.1.1"}, got[0].A)
+}
+
+// TestUDPSizeCapped checks that advertised UDP payload size stays within the
+// 4096-byte read buffer and does not wrap uint16.
+func TestUDPSizeCapped(t *testing.T) {
+	for _, size := range []int{8192, 70000} {
+		c, err := New(Options{Resolvers: []string{"127.0.0.1:53"}, Batch: BatchDisabled, UDPSize: size})
+		require.NoError(t, err)
+		require.Equal(t, uint16(4096), c.udpSize)
+		c.Close()
+	}
+}
+
 // TestRetryRotatesResolver checks that a retry never goes back to the resolver
 // of the previous attempt, so one dead resolver costs at most one timeout.
 func TestRetryRotatesResolver(t *testing.T) {
