@@ -228,6 +228,22 @@ func TestIterativeAllLameFallsBackToReply(t *testing.T) {
 	}
 }
 
+func TestIterativeGluelessCachesNSAddrs(t *testing.T) {
+	h := buildTestHierarchy()
+	r := newTestResolver(t, h, Hooks{})
+	ctx := context.Background()
+	if _, err := r.Resolve(ctx, "svc.glueless.com", dns.TypeA); err != nil {
+		t.Fatal(err)
+	}
+	before := h.queries.Load()
+	if _, err := r.Resolve(ctx, "svc.glueless.com", dns.TypeA); err != nil {
+		t.Fatal(err)
+	}
+	if warm := h.queries.Load() - before; warm != 1 {
+		t.Fatalf("expected warm glueless lookup to take 1 query, got %d", warm)
+	}
+}
+
 func TestIterativeStreamConcurrent(t *testing.T) {
 	h := buildTestHierarchy()
 	r := newTestResolver(t, h, Hooks{})

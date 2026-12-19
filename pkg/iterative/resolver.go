@@ -28,6 +28,7 @@ import (
 	"net"
 	"net/netip"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/miekg/dns"
@@ -155,9 +156,17 @@ type Resolver struct {
 	opts  Options
 	cache *cache
 	root  *delegation
+	// nsAddrs caches addresses resolved for glueless nameservers, bounded by
+	// the answer TTL.
+	nsAddrs sync.Map // canonical ns name -> nsAddrEntry
 
 	// newExchanger builds a per-worker exchanger (own socket). Overridable in tests.
 	newExchanger func() (exchanger, error)
+}
+
+type nsAddrEntry struct {
+	addrs  []net.IP
+	expiry time.Time
 }
 
 // New creates a Resolver with the given options.
@@ -394,31 +403,57 @@ func (s *session) queryZone(ctx context.Context, del *delegation, zone, sname st
 }
 
 // resolveNSAddrs resolves the A (and AAAA when enabled) addresses of a glueless
-// nameserver, bounded by depth to prevent runaway recursion.
+// nameserver, bounded by depth to prevent runaway recursion. Positive answers
+// are cached for their record TTL.
 func (s *session) resolveNSAddrs(ctx context.Context, nsName string, depth int) ([]net.IP, error) {
+	key := canonical(nsName)
+	if v, ok := s.r.nsAddrs.Load(key); ok {
+		entry := v.(nsAddrEntry)
+		if time.Now().Before(entry.expiry) {
+			return entry.addrs, nil
+		}
+		s.r.nsAddrs.Delete(key)
+	}
 	if depth+1 > s.r.opts.MaxDepth {
 		return nil, nil
 	}
 	var out []net.IP
-	if res, err := s.resolveDepth(ctx, nsName, dns.TypeA, depth+1, map[string]struct{}{}); err == nil {
-		for _, a := range res.A {
+	var minTTL uint32
+	collect := func(res *resolve.Result, values []string) {
+		for _, a := range values {
 			if ip := net.ParseIP(a); ip != nil {
 				out = append(out, ip)
 			}
 		}
+		if res.Msg != nil {
+			for _, rr := range res.Msg.Answer {
+				if canonical(rr.Header().Name) != key {
+					continue
+				}
+				if ttl := rr.Header().Ttl; ttl > 0 && (minTTL == 0 || ttl < minTTL) {
+					minTTL = ttl
+				}
+			}
+		}
+	}
+	if res, err := s.resolveDepth(ctx, nsName, dns.TypeA, depth+1, map[string]struct{}{}); err == nil {
+		collect(res, res.A)
 	} else if errors.Is(err, ErrQueryBudget) {
 		return nil, err
 	}
 	if s.r.opts.IPv6 {
 		if res, err := s.resolveDepth(ctx, nsName, dns.TypeAAAA, depth+1, map[string]struct{}{}); err == nil {
-			for _, a := range res.AAAA {
-				if ip := net.ParseIP(a); ip != nil {
-					out = append(out, ip)
-				}
-			}
+			collect(res, res.AAAA)
 		} else if errors.Is(err, ErrQueryBudget) {
 			return nil, err
 		}
+	}
+	if len(out) > 0 {
+		ttl := time.Duration(minTTL) * time.Second
+		if ttl <= 0 {
+			ttl = 60 * time.Second
+		}
+		s.r.nsAddrs.Store(key, nsAddrEntry{addrs: out, expiry: time.Now().Add(ttl)})
 	}
 	return out, nil
 }
