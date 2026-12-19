@@ -14,7 +14,7 @@ type StreamConfig struct {
 	// (success, NODATA, or NXDOMAIN). Must be concurrency-safe.
 	OnResult func(*resolve.Result)
 	// OnError is called when a name could not be resolved (no responsive
-	// nameserver, loop, context cancelled). Must be concurrency-safe.
+	// nameserver, loop). Must be concurrency-safe.
 	OnError func(name string, err error)
 	// QueryType overrides the resolver's default query type for this stream.
 	QueryType uint16
@@ -79,6 +79,9 @@ func (r *Resolver) ResolveStream(ctx context.Context, names <-chan string, cfg S
 				}
 				res, rerr := s.resolve(ctx, name, qtype)
 				if rerr != nil {
+					if ctx.Err() != nil {
+						return // cancelled: leave the name unreported so a resumed run retries it
+					}
 					if cfg.OnError != nil {
 						cfg.OnError(name, rerr)
 					}
