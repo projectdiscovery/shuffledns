@@ -741,7 +741,7 @@ func (instance *Instance) ProcessSubdomainsStreaming(ctx context.Context, subdom
 		scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 		for scanner.Scan() {
 			// RFC4343 - case insensitive domain
-			subdomain := strings.ToLower(strings.TrimSpace(scanner.Text()))
+			subdomain := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(scanner.Text())), ".")
 			if subdomain == "" {
 				continue
 			}
