@@ -66,7 +66,7 @@ func TestReferralUpwardRejected(t *testing.T) {
 	}
 }
 
-func TestReferralGlueMustBeInChildBailiwick(t *testing.T) {
+func TestReferralGlueMustBeInParentBailiwick(t *testing.T) {
 	r, _ := New(Options{RootServers: []string{"127.0.0.1"}})
 	resp := new(dns.Msg)
 	resp.Ns = []dns.RR{mustRR("example.com. 3600 IN NS ns.evil.org.")}
@@ -78,7 +78,7 @@ func TestReferralGlueMustBeInChildBailiwick(t *testing.T) {
 	}
 	for _, ns := range child.ns {
 		if len(ns.addrs) != 0 {
-			t.Fatalf("accepted out-of-child-bailiwick glue %v for %s", ns.addrs, ns.name)
+			t.Fatalf("accepted out-of-parent-bailiwick glue %v for %s", ns.addrs, ns.name)
 		}
 	}
 }
