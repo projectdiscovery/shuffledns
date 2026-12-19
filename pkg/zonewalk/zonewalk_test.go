@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/miekg/dns"
@@ -84,6 +85,38 @@ func TestNSEC3Detection(t *testing.T) {
 	}
 	if info.Iterations != 10 || info.Salt != "abcd" {
 		t.Fatalf("bad NSEC3 params: %+v", info)
+	}
+}
+
+func TestWalkStopsOutsideZone(t *testing.T) {
+	var queries atomic.Int32
+	chain := map[string]string{
+		"example.com.": "a.other.org.",
+		"a.other.org.": "b.other.org.",
+	}
+	addr, stop := startServer(t, func(w dns.ResponseWriter, r *dns.Msg) {
+		queries.Add(1)
+		m := new(dns.Msg)
+		m.SetReply(r)
+		if next, ok := chain[strings.ToLower(r.Question[0].Name)]; ok {
+			m.Answer = append(m.Answer, &dns.NSEC{
+				Hdr:        dns.RR_Header{Name: r.Question[0].Name, Rrtype: dns.TypeNSEC, Class: dns.ClassINET, Ttl: 60},
+				NextDomain: next, TypeBitMap: []uint16{dns.TypeA},
+			})
+		}
+		_ = w.WriteMsg(m)
+	})
+	defer stop()
+
+	res, err := Walk(context.Background(), Config{Zone: "example.com", Resolvers: []string{addr}})
+	if err != nil {
+		t.Fatalf("Walk: %v", err)
+	}
+	if len(res.Names) != 0 {
+		t.Fatalf("expected no names, got %v", res.Names)
+	}
+	if queries.Load() != 1 {
+		t.Fatalf("expected walk to stop after leaving the zone, got %d queries", queries.Load())
 	}
 }
 

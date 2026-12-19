@@ -96,8 +96,9 @@ func Walk(ctx context.Context, cfg Config) (*Result, error) {
 			return res, nil
 		}
 
-		// termination: the last NSEC wraps back to the apex (or we loop).
-		if next == apex || equalName(next, apex) {
+		// termination: the last NSEC wraps back to the apex (or we loop), or the
+		// chain leaves the zone.
+		if next == apex || equalName(next, apex) || !dns.IsSubDomain(apex, next) {
 			return res, nil
 		}
 		if _, seen := visited[next]; seen {
