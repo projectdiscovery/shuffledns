@@ -92,8 +92,15 @@ func Walk(ctx context.Context, cfg Config) (*Result, error) {
 
 		next, ok := nextName(resp, current)
 		if !ok {
-			// no NSEC for this owner: chain ended or zone is not NSEC-signed
-			return res, nil
+			// A delegation point is answered by the child zone, which may be
+			// unsigned and return NODATA without NSEC. Query a name just past
+			// the child's subtree so the parent supplies the covering NSEC.
+			if after, ok := queryPastSubtree(ctx, client, server, current); ok {
+				next = after
+			} else {
+				// no NSEC for this owner: chain ended or zone is not NSEC-signed
+				return res, nil
+			}
 		}
 
 		// termination: the last NSEC wraps back to the apex (or we loop), or the
@@ -125,6 +132,25 @@ func queryNSEC(ctx context.Context, client *dns.Client, server, name string) (*d
 	m.SetEdns0(4096, true) // DO bit: request DNSSEC records
 	resp, _, err := client.ExchangeContext(ctx, m, server)
 	return resp, err
+}
+
+// queryPastSubtree asks for the name immediately after current's subtree by
+// appending a NUL byte to its leftmost label (e.g. dev.example.com. becomes
+// dev\000.example.com.). At a delegation cut the child may not return an NSEC,
+// while the parent's covering NSEC for this sibling steps to the next name in
+// the parent's chain.
+func queryPastSubtree(ctx context.Context, client *dns.Client, server, current string) (string, bool) {
+	fq := dns.Fqdn(current)
+	dot := strings.IndexByte(fq, '.')
+	if dot <= 0 {
+		return "", false
+	}
+	probe := fq[:dot] + "\x00" + fq[dot:]
+	resp, err := queryNSEC(ctx, client, server, probe)
+	if err != nil {
+		return "", false
+	}
+	return nextName(resp, probe)
 }
 
 // nextName finds the NSEC record covering `owner` and returns its NextDomain.

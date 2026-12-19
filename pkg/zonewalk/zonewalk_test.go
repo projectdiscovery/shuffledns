@@ -120,6 +120,55 @@ func TestWalkStopsOutsideZone(t *testing.T) {
 	}
 }
 
+func TestWalkDelegationStepsOverCut(t *testing.T) {
+	chain := map[string]string{
+		"example.com.":   "dev.example.com.",
+		"e.example.com.": "example.com.",
+	}
+	addr, stop := startServer(t, func(w dns.ResponseWriter, r *dns.Msg) {
+		m := new(dns.Msg)
+		m.SetReply(r)
+		q := strings.ToLower(r.Question[0].Name)
+		if q == "dev.example.com." {
+			// unsigned child: NODATA with no NSEC
+			_ = w.WriteMsg(m)
+			return
+		}
+		if strings.Contains(q, `\000`) {
+			// parent's NSEC at dev covers the probe just past dev's subtree.
+			m.Rcode = dns.RcodeNameError
+			m.Ns = append(m.Ns, &dns.NSEC{
+				Hdr:        dns.RR_Header{Name: "dev.example.com.", Rrtype: dns.TypeNSEC, Class: dns.ClassINET, Ttl: 60},
+				NextDomain: "e.example.com.", TypeBitMap: []uint16{dns.TypeNS, dns.TypeRRSIG, dns.TypeNSEC},
+			})
+			_ = w.WriteMsg(m)
+			return
+		}
+		if next, ok := chain[q]; ok {
+			m.Answer = append(m.Answer, &dns.NSEC{
+				Hdr:        dns.RR_Header{Name: r.Question[0].Name, Rrtype: dns.TypeNSEC, Class: dns.ClassINET, Ttl: 60},
+				NextDomain: next, TypeBitMap: []uint16{dns.TypeA, dns.TypeNSEC},
+			})
+		}
+		_ = w.WriteMsg(m)
+	})
+	defer stop()
+
+	res, err := Walk(context.Background(), Config{Zone: "example.com", Resolvers: []string{addr}})
+	if err != nil {
+		t.Fatalf("Walk: %v", err)
+	}
+	want := []string{"dev.example.com", "e.example.com"}
+	if len(res.Names) != len(want) {
+		t.Fatalf("got %v want %v", res.Names, want)
+	}
+	for i := range want {
+		if res.Names[i] != want[i] {
+			t.Fatalf("idx %d: got %q want %q", i, res.Names[i], want[i])
+		}
+	}
+}
+
 func TestWalkMaxNames(t *testing.T) {
 	chain := map[string]string{
 		"z.com.": "a.z.com.", "a.z.com.": "b.z.com.", "b.z.com.": "c.z.com.", "c.z.com.": "z.com.",
