@@ -70,7 +70,11 @@ func main() {
 
 	out := os.Stdout
 	if cfg.outFile != "" {
-		out, err = os.Create(cfg.outFile)
+		flags := os.O_CREATE | os.O_WRONLY | os.O_TRUNC
+		if cfg.resume != "" {
+			flags = os.O_CREATE | os.O_WRONLY | os.O_APPEND
+		}
+		out, err = os.OpenFile(cfg.outFile, flags, 0o666)
 		if err != nil {
 			fatal("could not create output file: %v", err)
 		}
