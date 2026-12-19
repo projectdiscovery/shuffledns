@@ -417,7 +417,8 @@ func TestRunCancelsUnderQPS(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- client.Run(ctx, input) }()
 	select {
-	case <-done:
+	case err := <-done:
+		require.ErrorIs(t, err, context.Canceled)
 	case <-time.After(2 * time.Second):
 		t.Fatal("Run did not return after context cancellation under QPS limit")
 	}
