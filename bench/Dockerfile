@@ -10,7 +10,7 @@
 #
 # The container needs no network at runtime; everything is loopback.
 
-FROM golang:1.24-bookworm AS build
+FROM golang:1.26-bookworm AS build
 
 # --- build massdns from source -------------------------------------------------
 RUN apt-get update \
