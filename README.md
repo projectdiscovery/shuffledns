@@ -153,8 +153,10 @@ shuffledns -d example.com -w wordlist.txt -mode bruteforce -it
 ### Filter existing massdns-format output
 
 ```bash
-shuffledns -d example.com -ri massdns-output.txt -mode filter
+shuffledns -d example.com -r resolvers.txt -ri massdns-output.txt -mode filter
 ```
+
+The filter parser reads massdns simple output (`-o Snl`, or `-o Snlr` to include resolver IPs), not the default `-o F` output.
 
 ### Tuning
 
