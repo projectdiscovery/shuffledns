@@ -4,14 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/miekg/dns"
 	"github.com/projectdiscovery/shuffledns/internal/simdns"
 	"github.com/projectdiscovery/shuffledns/pkg/store"
+	"github.com/projectdiscovery/shuffledns/pkg/wildcards"
 	"github.com/stretchr/testify/require"
 )
 
@@ -174,6 +177,57 @@ func TestResumeMidRunKeepsOutput(t *testing.T) {
 		}
 	}
 	require.Len(t, got, total, "resumed run must keep all results in output")
+}
+
+func TestWriteOutputTrustedResolverAAAA(t *testing.T) {
+	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
+	require.Nil(t, err)
+	started := make(chan struct{})
+	done := make(chan error, 1)
+	server := &dns.Server{
+		PacketConn:        conn,
+		NotifyStartedFunc: func() { close(started) },
+		Handler: dns.HandlerFunc(func(w dns.ResponseWriter, req *dns.Msg) {
+			resp := new(dns.Msg)
+			resp.SetReply(req)
+			for _, q := range req.Question {
+				if q.Qtype == dns.TypeAAAA {
+					resp.Answer = append(resp.Answer, &dns.AAAA{
+						Hdr:  dns.RR_Header{Name: q.Name, Rrtype: dns.TypeAAAA, Class: dns.ClassINET},
+						AAAA: net.ParseIP("2001:db8::5"),
+					})
+				}
+			}
+			_ = w.WriteMsg(resp)
+		}),
+	}
+	go func() { done <- server.ActivateAndServe() }()
+	<-started
+	t.Cleanup(func() {
+		require.Nil(t, server.Shutdown())
+		require.Nil(t, <-done)
+	})
+
+	dir := t.TempDir()
+	trustedFile := filepath.Join(dir, "trusted.txt")
+	require.Nil(t, os.WriteFile(trustedFile, []byte(conn.LocalAddr().String()+"\n"), 0o600))
+	outputFile := filepath.Join(dir, "out.txt")
+	instance := &Instance{options: Options{
+		QueryType:        "AAAA",
+		TrustedResolvers: trustedFile,
+		OutputFile:       outputFile,
+		Json:             true,
+		WildcardsThreads: 2,
+	}, wildcardStore: wildcards.NewStore()}
+	shstore, err := store.New("")
+	require.Nil(t, err)
+	defer shstore.Close()
+	require.Nil(t, shstore.Append("2001:db8::5", "v6.example.com"))
+
+	require.Nil(t, instance.writeOutput(shstore))
+	data, err := os.ReadFile(outputFile)
+	require.Nil(t, err)
+	require.Contains(t, string(data), "v6.example.com")
 }
 
 func TestResolveNamesIterativeOmitsResolvers(t *testing.T) {

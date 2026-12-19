@@ -392,6 +392,16 @@ func replayResumeResults(path string, st *store.Store) error {
 	return scanner.Err()
 }
 
+// queryType returns the configured address record type, defaulting to A.
+func (instance *Instance) queryType() uint16 {
+	if instance.options.QueryType != "" {
+		if t, ok := dns.StringToType[strings.ToUpper(instance.options.QueryType)]; ok {
+			return t
+		}
+	}
+	return dns.TypeA
+}
+
 // resolverHost returns the resolver address with the default port omitted, e.g.
 // "8.8.8.8:53" -> "8.8.8.8", while a custom port is kept so resolvers on the
 // same host stay distinguishable.
@@ -598,6 +608,7 @@ func (instance *Instance) writeOutput(store *store.Store) error {
 	if len(instance.options.TrustedResolvers) > 0 {
 		gologger.Info().Msgf("Trusted resolvers specified, verifying results\n")
 		options := dnsx.DefaultOptions
+		options.QuestionTypes = []uint16{instance.queryType()}
 		resolvers, err := wildcards.LoadResolversFromFile(instance.options.TrustedResolvers)
 		if err != nil {
 			return fmt.Errorf("could not load trusted resolvers: %w", err)
