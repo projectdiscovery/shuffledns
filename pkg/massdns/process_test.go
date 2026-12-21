@@ -111,10 +111,8 @@ func TestResolveNamesRecordsResolver(t *testing.T) {
 	}
 }
 
-// TestResolveNamesIterativeOmitsResolvers checks that iterative mode records
-// no resolver: the server that answers there is an authoritative nameserver,
-// not one from the user's resolver list, so the JSON output must carry no
-// "resolvers" field.
+// TestResumeMidRunKeepsOutput cancels a run midway, resumes it, and checks that
+// the output holds every name and the resume files are removed afterwards.
 func TestResumeMidRunKeepsOutput(t *testing.T) {
 	battery, err := simdns.Start(2, simdns.Config{BaseLatency: 20 * time.Millisecond, HitPercent: 100})
 	require.Nil(t, err)
@@ -177,6 +175,51 @@ func TestResumeMidRunKeepsOutput(t *testing.T) {
 		}
 	}
 	require.Len(t, got, total, "resumed run must keep all results in output")
+
+	_, err = os.Stat(resumeFile)
+	require.True(t, os.IsNotExist(err), "checkpoint must be removed after a finished run")
+	_, err = os.Stat(resumeFile + ".results")
+	require.True(t, os.IsNotExist(err), "results journal must be removed after a finished run")
+}
+
+// TestResumeFilesNotReusedAcrossRuns checks that a finished run leaves nothing
+// behind: a second run with the same -resume path against other names must not
+// replay the first run's results or skip its names.
+func TestResumeFilesNotReusedAcrossRuns(t *testing.T) {
+	battery, err := simdns.Start(2, simdns.Config{HitPercent: 100})
+	require.Nil(t, err)
+	defer battery.Stop()
+
+	dir := t.TempDir()
+	resolversFile := filepath.Join(dir, "resolvers.txt")
+	require.Nil(t, os.WriteFile(resolversFile, []byte(strings.Join(battery.Addrs, "\n")+"\n"), 0o600))
+	resumeFile := filepath.Join(dir, "resume.log")
+
+	run := func(out, input string) string {
+		instance, err := New(Options{
+			ResolversFile:    resolversFile,
+			OutputFile:       filepath.Join(dir, out),
+			Threads:          10,
+			Retries:          2,
+			WildcardsThreads: 4,
+			ResumeFile:       resumeFile,
+		})
+		require.Nil(t, err)
+		require.Nil(t, instance.ProcessSubdomainsStreaming(context.Background(), strings.NewReader(input)))
+		data, err := os.ReadFile(filepath.Join(dir, out))
+		require.Nil(t, err)
+		return string(data)
+	}
+
+	first := run("one.txt", "a.one.example\nb.one.example\n")
+	require.Contains(t, first, "a.one.example")
+
+	second := run("two.txt", "a.two.example\n")
+	require.Contains(t, second, "a.two.example")
+	require.NotContains(t, second, "one.example", "second run must not replay the first run's results")
+
+	again := run("three.txt", "a.one.example\n")
+	require.Contains(t, again, "a.one.example", "rerun must resolve names instead of skipping them")
 }
 
 func TestWriteOutputTrustedResolverAAAA(t *testing.T) {
@@ -230,6 +273,10 @@ func TestWriteOutputTrustedResolverAAAA(t *testing.T) {
 	require.Contains(t, string(data), "v6.example.com")
 }
 
+// TestResolveNamesIterativeOmitsResolvers checks that iterative mode records
+// no resolver: the server that answers there is an authoritative nameserver,
+// not one from the user's resolver list, so the JSON output must carry no
+// "resolvers" field.
 func TestResolveNamesIterativeOmitsResolvers(t *testing.T) {
 	// A single local server acts as the root and answers every name directly.
 	root, err := simdns.Start(1, simdns.Config{BaseLatency: 200 * time.Microsecond, HitPercent: 100})

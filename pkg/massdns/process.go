@@ -739,7 +739,11 @@ func (instance *Instance) ProcessDomainStreaming(ctx context.Context, wordlistFi
 
 	gologger.Info().Msgf("Resolved %d permutations in %s\n", permutationCount.Load(), time.Since(now))
 
-	return instance.postProcess(shstore)
+	if err := instance.postProcess(shstore); err != nil {
+		return err
+	}
+	instance.removeResumeFiles()
+	return nil
 }
 
 // ProcessSubdomainsStreaming resolves a list of subdomains by streaming them
@@ -779,5 +783,24 @@ func (instance *Instance) ProcessSubdomainsStreaming(ctx context.Context, subdom
 
 	gologger.Info().Msgf("Resolved input of %d subdomains in %s\n", subdomainCount.Load(), time.Since(now))
 
-	return instance.postProcess(shstore)
+	if err := instance.postProcess(shstore); err != nil {
+		return err
+	}
+	instance.removeResumeFiles()
+	return nil
+}
+
+// removeResumeFiles deletes the checkpoint and its results journal once a run
+// has finished and written its output, so a later run with the same -resume
+// path starts clean instead of replaying this run's results.
+func (instance *Instance) removeResumeFiles() {
+	path := instance.options.ResumeFile
+	if path == "" {
+		return
+	}
+	for _, p := range []string{path, path + ".results"} {
+		if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+			gologger.Warning().Msgf("could not remove resume file %s: %v\n", p, err)
+		}
+	}
 }
