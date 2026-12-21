@@ -150,7 +150,7 @@ func queryPastSubtree(ctx context.Context, client *dns.Client, server, current s
 	if err != nil {
 		return "", false
 	}
-	return nextName(resp, probe)
+	return nextName(resp, current)
 }
 
 // nextName finds the NSEC record covering `owner` and returns its NextDomain.

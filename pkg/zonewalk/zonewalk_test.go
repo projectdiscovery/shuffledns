@@ -194,3 +194,43 @@ func TestWalkMaxNames(t *testing.T) {
 		t.Fatalf("expected MaxNames cap of 2, got %d (%v)", len(res.Names), res.Names)
 	}
 }
+
+func TestWalkDelegationUsesCoveringNSECOfCurrent(t *testing.T) {
+	chain := map[string]string{
+		"example.com.":   "dev.example.com.",
+		"e.example.com.": "example.com.",
+	}
+	nsec := func(owner, next string) *dns.NSEC {
+		return &dns.NSEC{
+			Hdr:        dns.RR_Header{Name: owner, Rrtype: dns.TypeNSEC, Class: dns.ClassINET, Ttl: 60},
+			NextDomain: next, TypeBitMap: []uint16{dns.TypeNS, dns.TypeRRSIG, dns.TypeNSEC},
+		}
+	}
+	addr, stop := startServer(t, func(w dns.ResponseWriter, r *dns.Msg) {
+		m := new(dns.Msg)
+		m.SetReply(r)
+		q := strings.ToLower(r.Question[0].Name)
+		switch {
+		case q == "dev.example.com.":
+			// unsigned child: NODATA with no NSEC
+		case strings.Contains(q, `\000`):
+			// the wildcard denial comes first and points at a visited name
+			m.Rcode = dns.RcodeNameError
+			m.Ns = append(m.Ns, nsec("example.com.", "dev.example.com."), nsec("dev.example.com.", "e.example.com."))
+		default:
+			if next, ok := chain[q]; ok {
+				m.Answer = append(m.Answer, nsec(r.Question[0].Name, next))
+			}
+		}
+		_ = w.WriteMsg(m)
+	})
+	defer stop()
+
+	res, err := Walk(context.Background(), Config{Zone: "example.com", Resolvers: []string{addr}})
+	if err != nil {
+		t.Fatalf("Walk: %v", err)
+	}
+	if len(res.Names) != 2 || res.Names[0] != "dev.example.com" || res.Names[1] != "e.example.com" {
+		t.Fatalf("got %v", res.Names)
+	}
+}
