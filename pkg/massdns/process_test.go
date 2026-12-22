@@ -217,7 +217,7 @@ func TestFailedOutputWriteKeepsResumeFiles(t *testing.T) {
 				require.Nil(t, os.WriteFile(wordlist, []byte("a\nb\n"), 0o600))
 				f, ferr := os.Open(wordlist)
 				require.Nil(t, ferr)
-				defer f.Close()
+				defer func() { _ = f.Close() }()
 				err = instance.ProcessDomainStreaming(context.Background(), f)
 			}
 			require.NotNil(t, err, "a failed output write must be reported")
