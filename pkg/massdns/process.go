@@ -692,8 +692,14 @@ func (instance *Instance) writeOutput(store *store.Store) error {
 
 	// Close the files and return
 	if output != nil {
-		_ = w.Flush()
-		_ = output.Close()
+		flushErr := w.Flush()
+		closeErr := output.Close()
+		if flushErr != nil {
+			return fmt.Errorf("could not flush output file: %w", flushErr)
+		}
+		if closeErr != nil {
+			return fmt.Errorf("could not close output file: %w", closeErr)
+		}
 	}
 	return nil
 }

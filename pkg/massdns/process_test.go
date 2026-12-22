@@ -182,6 +182,55 @@ func TestResumeMidRunKeepsOutput(t *testing.T) {
 	require.True(t, os.IsNotExist(err), "results journal must be removed after a finished run")
 }
 
+// TestFailedOutputWriteKeepsResumeFiles checks that when -o can't be written
+// (here /dev/full, which fails every write with ENOSPC) the run reports an
+// error and the checkpoint and results journal stay on disk for a rerun.
+func TestFailedOutputWriteKeepsResumeFiles(t *testing.T) {
+	if _, err := os.Stat("/dev/full"); err != nil {
+		t.Skip("/dev/full not available")
+	}
+	battery, err := simdns.Start(2, simdns.Config{HitPercent: 100})
+	require.Nil(t, err)
+	defer battery.Stop()
+
+	for _, caller := range []string{"subdomains", "domain"} {
+		t.Run(caller, func(t *testing.T) {
+			dir := t.TempDir()
+			resolversFile := filepath.Join(dir, "resolvers.txt")
+			require.Nil(t, os.WriteFile(resolversFile, []byte(strings.Join(battery.Addrs, "\n")+"\n"), 0o600))
+			resumeFile := filepath.Join(dir, "resume.log")
+			instance, err := New(Options{
+				ResolversFile:    resolversFile,
+				OutputFile:       "/dev/full",
+				Domains:          []string{"example.com"},
+				Threads:          10,
+				Retries:          2,
+				WildcardsThreads: 4,
+				ResumeFile:       resumeFile,
+			})
+			require.Nil(t, err)
+
+			if caller == "subdomains" {
+				err = instance.ProcessSubdomainsStreaming(context.Background(), strings.NewReader("a.example.com\nb.example.com\n"))
+			} else {
+				wordlist := filepath.Join(dir, "words.txt")
+				require.Nil(t, os.WriteFile(wordlist, []byte("a\nb\n"), 0o600))
+				f, ferr := os.Open(wordlist)
+				require.Nil(t, ferr)
+				defer f.Close()
+				err = instance.ProcessDomainStreaming(context.Background(), f)
+			}
+			require.NotNil(t, err, "a failed output write must be reported")
+
+			_, err = os.Stat(resumeFile)
+			require.Nil(t, err, "checkpoint must be kept when output was not written")
+			journal, err := os.ReadFile(resumeFile + ".results")
+			require.Nil(t, err, "results journal must be kept when output was not written")
+			require.NotEmpty(t, journal)
+		})
+	}
+}
+
 // TestResumeFilesNotReusedAcrossRuns checks that a finished run leaves nothing
 // behind: a second run with the same -resume path against other names must not
 // replay the first run's results or skip its names.
