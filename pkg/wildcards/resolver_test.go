@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/miekg/dns"
+	sliceutil "github.com/projectdiscovery/utils/slice"
 	"github.com/rs/xid"
 	"github.com/stretchr/testify/require"
 )
@@ -132,6 +133,31 @@ func TestLookupHostReturnsSnapshot(t *testing.T) {
 	resolver.LookupHost("second.example.test", []string{"203.0.113.1"})
 	if len(ips) != 1 {
 		t.Fatalf("previous result changed after cache update: %v", ips)
+	}
+}
+
+// Hosts are lower-cased before they are resolved, while the domain keeps the
+// case it was given on the command line.
+func TestLookupHostIgnoresCase(t *testing.T) {
+	tests := []struct {
+		name   string
+		domain string
+		host   string
+	}{
+		{"domain", "Example.TEST", "first.example.test"},
+		{"host", "example.test", "First.Example.Test"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			resolver := newConcurrentTestResolver(t)
+			resolver.Domains = sliceutil.NewSyncSlice[string]()
+			resolver.Domains.Append(test.domain)
+
+			isWildcard, ips := resolver.LookupHost(test.host, []string{"10.0.0.1"})
+			if !isWildcard || len(ips) == 0 {
+				t.Fatalf("expected %s to be a wildcard of %s: wildcard=%t, IPs=%v", test.host, test.domain, isWildcard, ips)
+			}
+		})
 	}
 }
 
