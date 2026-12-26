@@ -404,6 +404,7 @@ func TestAutoExtractRootDomainsReachesWildcardResolver(t *testing.T) {
 		domains = append(domains, domain)
 		return nil
 	})
+	slices.Sort(domains)
 	if want := []string{"example.com", "example.org"}; !slices.Equal(domains, want) {
 		t.Fatalf("expected wildcard resolver domains %v, got %v", want, domains)
 	}
