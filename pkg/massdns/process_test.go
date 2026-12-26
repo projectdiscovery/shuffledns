@@ -6,9 +6,11 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/projectdiscovery/shuffledns/pkg/store"
 	"github.com/projectdiscovery/shuffledns/pkg/wildcards"
 )
 
@@ -242,5 +244,68 @@ func TestFailedChunkRemovesTempFiles(t *testing.T) {
 				t.Fatalf("expected no massdns temp files after a failed chunk, found %v", matches)
 			}
 		})
+	}
+}
+
+// With -auto-domain the wildcard resolver must learn the extracted domains,
+// otherwise it skips every host as having no domain.
+func TestAutoExtractRootDomainsReachesWildcardResolver(t *testing.T) {
+	instance := newChunkTestInstance(t, "")
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatalf("could not create store: %s", err)
+	}
+	defer st.Close()
+	if err := st.Append("192.0.2.1", "www.example.com", "api.example.org"); err != nil {
+		t.Fatalf("could not add hosts: %s", err)
+	}
+
+	if err := instance.autoExtractRootDomains(st); err != nil {
+		t.Fatalf("could not extract root domains: %s", err)
+	}
+
+	var domains []string
+	instance.wildcardResolver.Domains.Each(func(_ int, domain string) error {
+		domains = append(domains, domain)
+		return nil
+	})
+	if want := []string{"example.com", "example.org"}; !slices.Equal(domains, want) {
+		t.Fatalf("expected wildcard resolver domains %v, got %v", want, domains)
+	}
+}
+
+// Padding around a wordlist entry must not end up in the names handed to
+// massdns.
+func TestProcessDomainStreamingTrimsWordlistLines(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake massdns is a shell script")
+	}
+	dir := t.TempDir()
+	names := filepath.Join(dir, "names.txt")
+	script := filepath.Join(dir, "massdns")
+	content := "#!/bin/sh\ncat \"${11}\" >> '" + names + "'\n"
+	if err := os.WriteFile(script, []byte(content), 0o700); err != nil {
+		t.Fatalf("could not write fake massdns: %s", err)
+	}
+	wordlist := filepath.Join(dir, "words.txt")
+	if err := os.WriteFile(wordlist, []byte("WWW\n  api  \n \n"), 0o600); err != nil {
+		t.Fatalf("could not write wordlist: %s", err)
+	}
+	file, err := os.Open(wordlist)
+	if err != nil {
+		t.Fatalf("could not open wordlist: %s", err)
+	}
+	defer func() { _ = file.Close() }()
+
+	if err := newChunkTestInstance(t, script).ProcessDomainStreaming(context.Background(), file); err != nil {
+		t.Fatalf("could not process wordlist: %s", err)
+	}
+
+	data, err := os.ReadFile(names)
+	if err != nil {
+		t.Fatalf("could not read names: %s", err)
+	}
+	if want := "www.example.com\napi.example.com\n"; string(data) != want {
+		t.Fatalf("expected names %q, got %q", want, string(data))
 	}
 }

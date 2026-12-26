@@ -292,6 +292,19 @@ func (instance *Instance) autoExtractRootDomains(store *store.Store) error {
 		instance.options.Domains = append(instance.options.Domains, item)
 	}
 
+	// the wildcard resolver matches hosts against its own copy of the
+	// domains, so it has to learn the extracted ones too
+	known := make(map[string]struct{})
+	instance.wildcardResolver.Domains.Each(func(_ int, domain string) error {
+		known[domain] = struct{}{}
+		return nil
+	})
+	for _, domain := range instance.options.Domains {
+		if _, ok := known[domain]; !ok {
+			instance.wildcardResolver.Domains.Append(domain)
+		}
+	}
+
 	return nil
 }
 
@@ -602,7 +615,7 @@ func (instance *Instance) ProcessDomainStreaming(ctx context.Context, wordlistFi
 	scanner := bufio.NewScanner(wordlistFile)
 	for scanner.Scan() {
 		// RFC4343 - case insensitive domain
-		text := strings.ToLower(scanner.Text())
+		text := strings.ToLower(strings.TrimSpace(scanner.Text()))
 		if text == "" {
 			continue
 		}
