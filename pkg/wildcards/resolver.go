@@ -161,8 +161,12 @@ func generateWildcardPermutations(subdomain, domain string) []string {
 func (w *Resolver) LookupHost(host string, knownIPs []string) (bool, map[string]struct{}) {
 	wildcards := make(map[string]struct{})
 
+	// RFC4343 - case insensitive domain
+	host = strings.ToLower(host)
+
 	var domain string
 	w.Domains.Each(func(i int, domainCandidate string) error {
+		domainCandidate = strings.ToLower(domainCandidate)
 		if stringsutil.HasSuffixAny(host, "."+domainCandidate) {
 			domain = domainCandidate
 			// just to interrupt the iteration
