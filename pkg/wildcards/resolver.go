@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/miekg/dns"
 	"github.com/projectdiscovery/dnsx/libs/dnsx"
@@ -18,6 +19,10 @@ import (
 const DefaultWildcardProbeCount = 3
 const reProbeCount = 2
 
+// maxFailedProbes is the number of failed probes in a row after which a level is treated as
+// normal, so that a level or resolver that never answers doesn't slow down every host.
+const maxFailedProbes = 3
+
 // Resolver represents a dns resolver for removing wildcards
 type Resolver struct {
 	Domains *sliceutil.SyncSlice[string]
@@ -25,6 +30,9 @@ type Resolver struct {
 
 	levelAnswersNormalCache *mapsutil.SyncLockMap[string, struct{}]
 	wildcardAnswersCache    *mapsutil.SyncLockMap[string, wildcardAnswerCacheValue]
+
+	// failedProbes holds the number of failed probes in a row (*atomic.Int32) for each level
+	failedProbes sync.Map
 
 	probeCount int
 }
@@ -64,64 +72,69 @@ func (w *Resolver) SetProbeCount(count int) {
 	}
 }
 
-// probeWildcardIPs probes the given wildcard pattern multiple times concurrently and returns all IPs found.
-// Returns nil if the first probe returns NXDOMAIN (not a wildcard level).
-// First query is executed sequentially for early exit, remaining queries run in parallel.
-func (w *Resolver) probeWildcardIPs(pattern string, count int) []string {
-	if count <= 0 {
-		return nil
-	}
+// probeState is the outcome of probing a wildcard pattern.
+type probeState uint8
 
+const (
+	// probeFailed: no usable response (timeout, SERVFAIL...), so nothing is known about the level
+	probeFailed probeState = iota
+	// probeNoAnswers: the level is not a wildcard
+	probeNoAnswers
+	probeResolved
+)
+
+// probeWildcardIPs probes the given wildcard pattern up to count times and returns all IPs found.
+// The first queries run one by one until one doesn't fail: if it returns NXDOMAIN, the level is not
+// a wildcard. The remaining queries run in parallel.
+// After maxFailedProbes failures in a row, the level is treated as not being a wildcard.
+func (w *Resolver) probeWildcardIPs(pattern string, count int) ([]string, probeState) {
 	ips := sliceutil.NewSyncSlice[string]()
 
-	probe := func() ([]string, bool) {
+	probe := func() probeState {
 		probeHost := strings.ReplaceAll(pattern, "*.", xid.New().String()+".")
 		in, err := w.client.QueryOne(probeHost)
-		if err != nil || in == nil || in.StatusCodeRaw != dns.RcodeSuccess {
-			return nil, false
+		if err != nil || in == nil {
+			return probeFailed
 		}
-		return in.A, true
-	}
-
-	// Execute first query sequentially for early exit behavior
-	resultIPs, success := probe()
-	if !success {
-		return nil
-	}
-	if len(resultIPs) > 0 {
-		ips.Append(resultIPs...)
-	}
-
-	// If only one query requested, return now
-	if count == 1 {
-		if ips.Len() == 0 {
-			return nil
+		switch in.StatusCodeRaw {
+		case dns.RcodeSuccess:
+			ips.Append(in.A...)
+			return probeResolved
+		case dns.RcodeNameError:
+			return probeNoAnswers
+		default:
+			return probeFailed
 		}
-		return sliceutil.Dedupe(ips.Slice)
 	}
 
-	// Launch remaining queries concurrently
+	value, _ := w.failedProbes.LoadOrStore(pattern, new(atomic.Int32))
+	failures := value.(*atomic.Int32)
+
+	state := probeFailed
+	remaining := count
+	for state == probeFailed && remaining > 0 {
+		state = probe()
+		remaining--
+		if state != probeFailed {
+			failures.Store(0)
+		} else if failures.Add(1) >= maxFailedProbes {
+			return nil, probeNoAnswers
+		}
+	}
+	if state != probeResolved {
+		return nil, state
+	}
+
 	var wg sync.WaitGroup
-	for i := 1; i < count; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-
-			resultIPs, success := probe()
-			if success && len(resultIPs) > 0 {
-				ips.Append(resultIPs...)
-			}
-		}()
+	for range remaining {
+		wg.Go(func() { probe() })
 	}
-
 	wg.Wait()
 
-	// If no IPs collected, return nil
 	if ips.Len() == 0 {
-		return nil
+		return nil, probeNoAnswers
 	}
-
-	return sliceutil.Dedupe(ips.Slice)
+	return sliceutil.Dedupe(ips.Slice), probeResolved
 }
 
 // generateWildcardPermutations generates wildcard permutations for a given subdomain
@@ -207,7 +220,7 @@ func (w *Resolver) LookupHost(host string, knownIPs []string) (bool, map[string]
 				}
 			}
 			// Cache hit but IP not found - re-probe to catch missed round-robin IPs
-			if extraIPs := w.probeWildcardIPs(original, reProbeCount); len(extraIPs) > 0 {
+			if extraIPs, _ := w.probeWildcardIPs(original, reProbeCount); len(extraIPs) > 0 {
 				for _, record := range extraIPs {
 					wildcards[record] = struct{}{}
 					_ = cachedValue.IPS.Set(record, struct{}{})
@@ -228,8 +241,12 @@ func (w *Resolver) LookupHost(host string, knownIPs []string) (bool, map[string]
 		}
 
 		// Multi-probe to capture all round-robin IPs
-		probeIPs := w.probeWildcardIPs(original, w.probeCount)
-		if probeIPs == nil {
+		probeIPs, state := w.probeWildcardIPs(original, w.probeCount)
+		if state == probeFailed {
+			// don't cache it: the next host probes this level again
+			continue
+		}
+		if state == probeNoAnswers {
 			_ = w.levelAnswersNormalCache.Set(original, struct{}{})
 			continue
 		}
