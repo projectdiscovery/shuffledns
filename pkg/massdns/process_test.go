@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -377,5 +378,33 @@ func TestResolveNamesIterativeOmitsResolvers(t *testing.T) {
 		require.Nil(t, json.Unmarshal([]byte(line), &record), line)
 		require.NotContains(t, record, "resolvers", line)
 		require.Equal(t, fmt.Sprintf(`{"hostname":%q}`, record["hostname"]), line)
+	}
+}
+
+// With -auto-domain the wildcard resolver must learn the extracted domains,
+// otherwise it skips every host as having no domain.
+func TestAutoExtractRootDomainsReachesWildcardResolver(t *testing.T) {
+	instance, err := New(Options{Retries: 1, WildcardsThreads: 1})
+	require.Nil(t, err)
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatalf("could not create store: %s", err)
+	}
+	defer st.Close()
+	if err := st.Append("192.0.2.1", "www.example.com", "api.example.org"); err != nil {
+		t.Fatalf("could not add hosts: %s", err)
+	}
+
+	if err := instance.autoExtractRootDomains(st); err != nil {
+		t.Fatalf("could not extract root domains: %s", err)
+	}
+
+	var domains []string
+	instance.wildcardResolver.Domains.Each(func(_ int, domain string) error {
+		domains = append(domains, domain)
+		return nil
+	})
+	if want := []string{"example.com", "example.org"}; !slices.Equal(domains, want) {
+		t.Fatalf("expected wildcard resolver domains %v, got %v", want, domains)
 	}
 }
