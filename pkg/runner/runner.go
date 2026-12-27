@@ -76,6 +76,16 @@ func (r *Runner) findBinary() string {
 // RunEnumeration sets up the input layer for giving input to massdns
 // binary and runs the actual enumeration
 func (r *Runner) RunEnumeration() error {
+	switch r.options.Mode {
+	case "bruteforce":
+		return r.processDomain()
+	case "resolve":
+		return r.processSubdomains()
+	case "filter":
+		return r.processExistingOutput()
+	}
+
+	// No explicit mode (programmatic callers): infer it from the input flags.
 	// Handle only wildcard filtering on existing massdns output
 	if r.options.MassdnsRaw != "" {
 		return r.processExistingOutput()
