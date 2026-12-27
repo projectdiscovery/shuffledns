@@ -5,9 +5,11 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/projectdiscovery/goflags"
+	"github.com/projectdiscovery/shuffledns/internal/simdns"
 )
 
 func writeTestFile(t *testing.T, content string) string {
@@ -106,4 +108,45 @@ func TestRunEnumerationHonorsExplicitMode(t *testing.T) {
 		}
 		requireRunnerOutputContains(t, r, "www.example.com")
 	})
+}
+
+// newPartialFailureRunner returns a runner for example.com that resolves every
+// name against a local simulated resolver and writes to a temp output file.
+func newPartialFailureRunner(t *testing.T) *Runner {
+	t.Helper()
+
+	battery, err := simdns.Start(1, simdns.Config{HitPercent: 100})
+	if err != nil {
+		t.Fatalf("could not start simulated resolver: %s", err)
+	}
+	t.Cleanup(battery.Stop)
+
+	resolvers := filepath.Join(t.TempDir(), "resolvers.txt")
+	if err := os.WriteFile(resolvers, []byte(strings.Join(battery.Addrs, "\n")+"\n"), 0o600); err != nil {
+		t.Fatalf("could not write resolvers: %s", err)
+	}
+
+	return &Runner{
+		tempDir: t.TempDir(),
+		options: &Options{
+			Domains:         goflags.StringSlice{"example.com"},
+			ResolversFile:   resolvers,
+			Output:          filepath.Join(t.TempDir(), "output.txt"),
+			Retries:         2,
+			Threads:         10,
+			WildcardThreads: 1,
+		},
+	}
+}
+
+func requireRunnerOutputContains(t *testing.T, r *Runner, want string) {
+	t.Helper()
+
+	data, err := os.ReadFile(r.options.Output)
+	if err != nil {
+		t.Fatalf("could not read output: %s", err)
+	}
+	if !strings.Contains(string(data), want) {
+		t.Fatalf("expected output to contain %q, got %q", want, string(data))
+	}
 }
