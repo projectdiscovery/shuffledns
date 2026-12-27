@@ -183,6 +183,20 @@ func TestResumeMidRunKeepsOutput(t *testing.T) {
 	require.True(t, os.IsNotExist(err), "results journal must be removed after a finished run")
 }
 
+func TestWriteOutputReportsWriteErrors(t *testing.T) {
+	if _, err := os.Stat("/dev/full"); err != nil {
+		t.Skipf("/dev/full is unavailable: %s", err)
+	}
+
+	shstore, err := store.New(t.TempDir())
+	require.Nil(t, err)
+	defer shstore.Close()
+	require.Nil(t, shstore.New("192.0.2.1", "example.com"))
+
+	instance := &Instance{options: Options{OutputFile: "/dev/full", WildcardsThreads: 1}}
+	require.NotNil(t, instance.writeOutput(shstore), "expected an error when the output file cannot be written")
+}
+
 // TestFailedOutputWriteKeepsResumeFiles checks that when -o can't be written
 // (here /dev/full, which fails every write with ENOSPC) the run reports an
 // error and the checkpoint and results journal stay on disk for a rerun.

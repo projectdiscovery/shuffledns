@@ -591,7 +591,7 @@ func (instance *Instance) filterWildcards(st *store.Store) error {
 	})
 }
 
-func (instance *Instance) writeOutput(store *store.Store) error {
+func (instance *Instance) writeOutput(store *store.Store) (retErr error) {
 	// Write the unique deduplicated output to the file or stdout
 	// depending on what the user has asked.
 	var err error
@@ -604,6 +604,11 @@ func (instance *Instance) writeOutput(store *store.Store) error {
 		if err != nil {
 			return fmt.Errorf("could not create massdns output file: %v", err)
 		}
+		defer func() {
+			if closeErr := output.Close(); closeErr != nil && retErr == nil {
+				retErr = fmt.Errorf("could not close output file: %w", closeErr)
+			}
+		}()
 		w = bufio.NewWriter(output)
 		safeWriter, err = ioutil.NewSafeWriter(w)
 		if err != nil {
@@ -615,6 +620,7 @@ func (instance *Instance) writeOutput(store *store.Store) error {
 
 	// write count of resolved hosts
 	var resolvedCount atomic.Int32
+	writeErr := &firstError{}
 
 	// if trusted resolvers are specified verify the results
 	var dnsResolver *dnsx.DNSX
@@ -691,7 +697,9 @@ func (instance *Instance) writeOutput(store *store.Store) error {
 				data := buffer.String()
 
 				if output != nil {
-					_, _ = safeWriter.Write([]byte(data))
+					if _, err := safeWriter.Write([]byte(data)); err != nil {
+						writeErr.set(err)
+					}
 				}
 				gologger.Silent().Msgf("%s", data)
 				resolvedCount.Add(1)
@@ -703,18 +711,36 @@ func (instance *Instance) writeOutput(store *store.Store) error {
 
 	gologger.Info().Msgf("Total resolved: %d\n", resolvedCount.Load())
 
-	// Close the files and return
+	if err := writeErr.get(); err != nil {
+		return fmt.Errorf("could not write output: %w", err)
+	}
 	if output != nil {
-		flushErr := w.Flush()
-		closeErr := output.Close()
-		if flushErr != nil {
-			return fmt.Errorf("could not flush output file: %w", flushErr)
-		}
-		if closeErr != nil {
-			return fmt.Errorf("could not close output file: %w", closeErr)
+		if err := w.Flush(); err != nil {
+			return fmt.Errorf("could not flush output file: %w", err)
 		}
 	}
 	return nil
+}
+
+// firstError keeps the first error reported from a goroutine that runs outside
+// the caller, such as the output writers.
+type firstError struct {
+	mu  sync.Mutex
+	err error
+}
+
+func (f *firstError) set(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err == nil {
+		f.err = err
+	}
+}
+
+func (f *firstError) get() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.err
 }
 
 // ProcessDomainStreaming resolves a domain bruteforce by streaming generated
