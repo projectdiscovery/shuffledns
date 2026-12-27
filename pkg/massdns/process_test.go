@@ -61,6 +61,29 @@ func TestProcessSubdomainsStreamingReportsChunkFailure(t *testing.T) {
 	}
 }
 
+func TestWriteOutputReportsWriteErrors(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("requires /dev/full")
+	}
+	if _, err := os.Stat("/dev/full"); err != nil {
+		t.Skipf("/dev/full is unavailable: %s", err)
+	}
+
+	shstore, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatalf("could not create store: %s", err)
+	}
+	defer shstore.Close()
+	if err := shstore.New("192.0.2.1", "example.com"); err != nil {
+		t.Fatalf("could not populate store: %s", err)
+	}
+
+	instance := &Instance{options: Options{OutputFile: "/dev/full", WildcardsThreads: 1}}
+	if err := instance.writeOutput(shstore); err == nil {
+		t.Fatal("expected an error when the output file cannot be written")
+	}
+}
+
 // newPartialFailureInstance returns an instance running a fake massdns that
 // resolves every name of a chunk to 192.0.2.1, and fails on chunks
 // containing a name starting with "fail".
