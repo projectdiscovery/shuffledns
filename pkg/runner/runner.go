@@ -137,6 +137,7 @@ func (r *Runner) processDomain() error {
 		BatchSize:              r.options.BatchSize,
 		FilterInternalIPs:      r.options.FilterInternalIPs,
 		OnResult:               r.options.OnResult,
+		OnWildcardVerdict:      r.options.OnWildcardVerdict,
 	})
 	if err != nil {
 		return fmt.Errorf("could not create massdns client: %w", err)
@@ -181,6 +182,7 @@ func (r *Runner) processSubdomains() error {
 		BatchSize:              r.options.BatchSize,
 		FilterInternalIPs:      r.options.FilterInternalIPs,
 		OnResult:               r.options.OnResult,
+		OnWildcardVerdict:      r.options.OnWildcardVerdict,
 	})
 	if err != nil {
 		return fmt.Errorf("could not create massdns client: %w", err)
@@ -246,6 +248,7 @@ func (r *Runner) processExistingOutput() error {
 		BatchSize:              r.options.BatchSize,
 		FilterInternalIPs:      r.options.FilterInternalIPs,
 		OnResult:               r.options.OnResult,
+		OnWildcardVerdict:      r.options.OnWildcardVerdict,
 	})
 	if err != nil {
 		return fmt.Errorf("could not create massdns client: %w", err)

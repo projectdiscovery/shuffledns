@@ -54,6 +54,11 @@ type Options struct {
 	FilterInternalIPs bool
 
 	OnResult func(*retryabledns.DNSData)
+
+	// OnWildcardVerdict, if set, is called each time the wildcard verdict of a zone is
+	// first known or changes (see wildcards.Resolver.SetZoneVerdictCallback). It is
+	// reporting only and does not change filtering.
+	OnWildcardVerdict func(zone string, verdict wildcards.Verdict)
 }
 
 func New(options Options) (*Instance, error) {
@@ -72,6 +77,10 @@ func New(options Options) (*Instance, error) {
 	resolver, err := wildcards.NewResolver(options.Domains, options.Retries, resolvers)
 	if err != nil {
 		return nil, err
+	}
+
+	if options.OnWildcardVerdict != nil {
+		resolver.SetZoneVerdictCallback(options.OnWildcardVerdict)
 	}
 
 	wildcardStore := wildcards.NewStore()

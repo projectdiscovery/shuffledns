@@ -35,6 +35,37 @@ type Resolver struct {
 	failedProbes sync.Map
 
 	probeCount int
+
+	// verdictMu guards verdicts and onVerdict
+	verdictMu sync.Mutex
+	verdicts  map[string]Verdict
+	onVerdict func(zone string, verdict Verdict)
+}
+
+// Verdict is the outcome of the wildcard check of a zone (a level such as
+// example.com or dev.example.com). It is only reported: filtering never uses it.
+type Verdict string
+
+const (
+	// VerdictYes means the zone answers for random names: it is a wildcard.
+	VerdictYes Verdict = "yes"
+	// VerdictNo means the zone gave a normal answer (NXDOMAIN or no address) for random names.
+	VerdictNo Verdict = "no"
+	// VerdictUnknown means the check failed or timed out, so it is not known whether the zone
+	// is a wildcard. For filtering such a zone counts as not a wildcard, as before.
+	VerdictUnknown Verdict = "unknown"
+)
+
+// rank orders verdicts: a zone's verdict only moves up, from unknown to no to yes.
+func (v Verdict) rank() int {
+	switch v {
+	case VerdictYes:
+		return 2
+	case VerdictNo:
+		return 1
+	default:
+		return 0
+	}
 }
 
 type wildcardAnswerCacheValue struct {
@@ -50,6 +81,7 @@ func NewResolver(domains []string, retries int, resolvers []string) (*Resolver, 
 		levelAnswersNormalCache: mapsutil.NewSyncLockMap[string, struct{}](),
 		wildcardAnswersCache:    mapsutil.NewSyncLockMap[string, wildcardAnswerCacheValue](),
 		probeCount:              DefaultWildcardProbeCount,
+		verdicts:                make(map[string]Verdict),
 	}
 
 	options := dnsx.DefaultOptions
@@ -72,6 +104,43 @@ func (w *Resolver) SetProbeCount(count int) {
 	}
 }
 
+// SetZoneVerdictCallback sets a function called each time the wildcard verdict of a
+// zone is first known or changes (it only moves from unknown to no to yes). Calls
+// are serialized, so the last call for a zone holds its final verdict. The function
+// must not call back into the resolver. It has no effect on filtering.
+func (w *Resolver) SetZoneVerdictCallback(fn func(zone string, verdict Verdict)) {
+	w.verdictMu.Lock()
+	defer w.verdictMu.Unlock()
+	w.onVerdict = fn
+}
+
+// ZoneVerdicts returns the wildcard verdict of every zone checked so far.
+// Only zones that a host was checked against are present.
+func (w *Resolver) ZoneVerdicts() map[string]Verdict {
+	w.verdictMu.Lock()
+	defer w.verdictMu.Unlock()
+	verdicts := make(map[string]Verdict, len(w.verdicts))
+	for zone, verdict := range w.verdicts {
+		verdicts[zone] = verdict
+	}
+	return verdicts
+}
+
+// recordVerdict stores the verdict for the level of pattern (*.zone) unless the zone
+// already has an equal or stronger one.
+func (w *Resolver) recordVerdict(pattern string, verdict Verdict) {
+	zone := strings.TrimPrefix(pattern, "*.")
+	w.verdictMu.Lock()
+	defer w.verdictMu.Unlock()
+	if current, ok := w.verdicts[zone]; ok && current.rank() >= verdict.rank() {
+		return
+	}
+	w.verdicts[zone] = verdict
+	if w.onVerdict != nil {
+		w.onVerdict(zone, verdict)
+	}
+}
+
 // probeState is the outcome of probing a wildcard pattern.
 type probeState uint8
 
@@ -81,12 +150,16 @@ const (
 	// probeNoAnswers: the level is not a wildcard
 	probeNoAnswers
 	probeResolved
+	// probeGaveUp: too many failed probes in a row, so the level is treated as normal
+	// although nothing is known about it
+	probeGaveUp
 )
 
 // probeWildcardIPs probes the given wildcard pattern up to count times and returns all IPs found.
 // The first queries run one by one until one doesn't fail: if it returns NXDOMAIN, the level is not
 // a wildcard. The remaining queries run in parallel.
-// After maxFailedProbes failures in a row, the level is treated as not being a wildcard.
+// After maxFailedProbes failures in a row, it returns probeGaveUp and the level is treated as
+// not being a wildcard.
 func (w *Resolver) probeWildcardIPs(pattern string, count int) ([]string, probeState) {
 	ips := sliceutil.NewSyncSlice[string]()
 
@@ -118,7 +191,7 @@ func (w *Resolver) probeWildcardIPs(pattern string, count int) ([]string, probeS
 		if state != probeFailed {
 			failures.Store(0)
 		} else if failures.Add(1) >= maxFailedProbes {
-			return nil, probeNoAnswers
+			return nil, probeGaveUp
 		}
 	}
 	if state != probeResolved {
@@ -242,16 +315,24 @@ func (w *Resolver) LookupHost(host string, knownIPs []string) (bool, map[string]
 
 		// Multi-probe to capture all round-robin IPs
 		probeIPs, state := w.probeWildcardIPs(original, w.probeCount)
-		if state == probeFailed {
+		switch state {
+		case probeFailed:
 			// don't cache it: the next host probes this level again
+			w.recordVerdict(original, VerdictUnknown)
 			continue
-		}
-		if state == probeNoAnswers {
+		case probeGaveUp:
+			// filtering treats it as a normal level, but the verdict stays unknown
+			w.recordVerdict(original, VerdictUnknown)
+			_ = w.levelAnswersNormalCache.Set(original, struct{}{})
+			continue
+		case probeNoAnswers:
+			w.recordVerdict(original, VerdictNo)
 			_ = w.levelAnswersNormalCache.Set(original, struct{}{})
 			continue
 		}
 
 		if len(probeIPs) > 0 {
+			w.recordVerdict(original, VerdictYes)
 			if !cachedValueOk {
 				cachedValue.IPS = mapsutil.NewSyncLockMap[string, struct{}]()
 			}
