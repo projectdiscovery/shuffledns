@@ -46,6 +46,7 @@ func (instance *Instance) RunWithContext(ctx context.Context) (stdout, stderr st
 	if instance.options.KeepStderr {
 		stderrFile, err = os.CreateTemp(instance.options.TempDir, "massdns-stderr-")
 		if err != nil {
+			_ = os.Remove(stdoutFile.Name())
 			return "", "", 0, fmt.Errorf("could not create temp file for massdns stderr: %w", err)
 		}
 		defer func() {
@@ -171,6 +172,7 @@ func (instance *Instance) runChunk(ctx context.Context, chunkFile string) (stdou
 	if instance.options.KeepStderr {
 		stderrFile, err = os.CreateTemp(instance.options.TempDir, "massdns-chunk-stderr-")
 		if err != nil {
+			_ = os.Remove(stdoutFile.Name())
 			return "", "", 0, fmt.Errorf("could not create temp file for massdns stderr: %w", err)
 		}
 		defer func() {
@@ -528,6 +530,21 @@ func (f *firstError) get() error {
 	return f.err
 }
 
+func writeChunkLines(chunkFile *os.File, lines []string) error {
+	writer := bufio.NewWriter(chunkFile)
+	for _, line := range lines {
+		if _, err := writer.WriteString(line + "\n"); err != nil {
+			_ = chunkFile.Close()
+			return err
+		}
+	}
+	if err := writer.Flush(); err != nil {
+		_ = chunkFile.Close()
+		return err
+	}
+	return chunkFile.Close()
+}
+
 func (instance *Instance) ProcessDomainStreaming(ctx context.Context, wordlistFile *os.File) error {
 	// Create a store for storing ip metadata
 	shstore, err := store.New(instance.options.TempDir)
@@ -563,19 +580,12 @@ func (instance *Instance) ProcessDomainStreaming(ctx context.Context, wordlistFi
 			}
 
 			// Write permutations to chunk file
-			writer := bufio.NewWriter(chunkFile)
-			for _, permutation := range permutations {
-				_, err := writer.WriteString(permutation + "\n")
-				if err != nil {
-					gologger.Error().Msgf("Could not write to chunk file: %s\n", err)
-					chunkErr.set(fmt.Errorf("chunk %d: %w", chunkNum, err))
-					_ = chunkFile.Close()
-					_ = os.Remove(chunkFile.Name())
-					return
-				}
+			if err := writeChunkLines(chunkFile, permutations); err != nil {
+				gologger.Error().Msgf("Could not write to chunk file: %s\n", err)
+				chunkErr.set(fmt.Errorf("chunk %d: %w", chunkNum, err))
+				_ = os.Remove(chunkFile.Name())
+				return
 			}
-			_ = writer.Flush()
-			_ = chunkFile.Close()
 
 			// Run massdns on this chunk
 			chunkStart := time.Now()
@@ -724,19 +734,12 @@ func (instance *Instance) ProcessSubdomainsStreaming(ctx context.Context, subdom
 			}
 
 			// Write subdomains to chunk file
-			writer := bufio.NewWriter(chunkFile)
-			for _, subdomain := range subdomains {
-				_, err := writer.WriteString(subdomain + "\n")
-				if err != nil {
-					gologger.Error().Msgf("Could not write to chunk file: %s\n", err)
-					chunkErr.set(fmt.Errorf("chunk %d: %w", chunkNum, err))
-					_ = chunkFile.Close()
-					_ = os.Remove(chunkFile.Name())
-					return
-				}
+			if err := writeChunkLines(chunkFile, subdomains); err != nil {
+				gologger.Error().Msgf("Could not write to chunk file: %s\n", err)
+				chunkErr.set(fmt.Errorf("chunk %d: %w", chunkNum, err))
+				_ = os.Remove(chunkFile.Name())
+				return
 			}
-			_ = writer.Flush()
-			_ = chunkFile.Close()
 
 			// Run massdns on this chunk
 			chunkStart := time.Now()
