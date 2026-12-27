@@ -82,6 +82,16 @@ func (r *Runner) massdnsOptions() massdns.Options {
 // resolver and runs the actual enumeration. It returns an error so the process
 // is fully embeddable (the CLI is responsible for logging/exit codes).
 func (r *Runner) RunEnumeration() error {
+	switch r.options.Mode {
+	case "bruteforce":
+		return r.processDomain()
+	case "resolve":
+		return r.processSubdomains()
+	case "filter":
+		return r.processExistingOutput()
+	}
+
+	// No explicit mode (programmatic callers): infer it from the input flags.
 	switch {
 	case r.options.MassdnsRaw != "":
 		return r.processExistingOutput()

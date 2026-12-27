@@ -75,3 +75,35 @@ func TestRunEnumerationReportsUnreadableInput(t *testing.T) {
 		})
 	}
 }
+
+func TestRunEnumerationHonorsExplicitMode(t *testing.T) {
+	t.Run("resolve ignores a leftover wordlist", func(t *testing.T) {
+		r := newPartialFailureRunner(t)
+		r.options.Mode = "resolve"
+		r.options.Wordlist = filepath.Join(t.TempDir(), "missing-words.txt")
+		r.options.SubdomainsList = filepath.Join(t.TempDir(), "subdomains.txt")
+		if err := os.WriteFile(r.options.SubdomainsList, []byte("www.example.com\n"), 0o600); err != nil {
+			t.Fatalf("could not write subdomains: %s", err)
+		}
+
+		if err := r.RunEnumeration(); err != nil {
+			t.Fatalf("resolve mode used the wordlist: %s", err)
+		}
+		requireRunnerOutputContains(t, r, "www.example.com")
+	})
+
+	t.Run("bruteforce ignores leftover raw input", func(t *testing.T) {
+		r := newPartialFailureRunner(t)
+		r.options.Mode = "bruteforce"
+		r.options.MassdnsRaw = filepath.Join(t.TempDir(), "missing-raw.txt")
+		r.options.Wordlist = filepath.Join(t.TempDir(), "words.txt")
+		if err := os.WriteFile(r.options.Wordlist, []byte("www\n"), 0o600); err != nil {
+			t.Fatalf("could not write wordlist: %s", err)
+		}
+
+		if err := r.RunEnumeration(); err != nil {
+			t.Fatalf("bruteforce mode used the raw input: %s", err)
+		}
+		requireRunnerOutputContains(t, r, "www.example.com")
+	})
+}
