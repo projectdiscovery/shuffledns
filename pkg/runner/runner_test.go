@@ -5,79 +5,12 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/projectdiscovery/goflags"
+	"github.com/projectdiscovery/shuffledns/internal/simdns"
 )
-
-// newPartialFailureRunner returns a runner using a fake massdns that resolves
-// every name of a chunk to 192.0.2.1, and fails on chunks containing a name
-// starting with "fail".
-func newPartialFailureRunner(t *testing.T) *Runner {
-	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("fake massdns is a shell script")
-	}
-	script := filepath.Join(t.TempDir(), "massdns")
-	content := "#!/bin/sh\n" +
-		"chunk=\"${11}\"\n" +
-		"if grep -q '^fail' \"$chunk\"; then exit 1; fi\n" +
-		"while read -r name; do printf '%s. A 192.0.2.1\\n\\n' \"$name\"; done < \"$chunk\"\n"
-	if err := os.WriteFile(script, []byte(content), 0o700); err != nil {
-		t.Fatalf("could not write fake massdns: %s", err)
-	}
-	return &Runner{
-		tempDir: t.TempDir(),
-		options: &Options{
-			Domains:         goflags.StringSlice{"example.com"},
-			MassdnsPath:     script,
-			Output:          filepath.Join(t.TempDir(), "output.txt"),
-			Retries:         1,
-			Threads:         1,
-			WildcardThreads: 1,
-			BatchSize:       1,
-		},
-	}
-}
-
-func requireRunnerOutputContains(t *testing.T, r *Runner, hostname string) {
-	t.Helper()
-	data, err := os.ReadFile(r.options.Output)
-	if err != nil {
-		t.Fatalf("could not read output: %s", err)
-	}
-	if !strings.Contains(string(data), hostname) {
-		t.Fatalf("expected output to contain %q, got %q", hostname, string(data))
-	}
-}
-
-func TestRunEnumerationDomainReportsChunkFailure(t *testing.T) {
-	r := newPartialFailureRunner(t)
-	r.options.Wordlist = filepath.Join(t.TempDir(), "words.txt")
-	if err := os.WriteFile(r.options.Wordlist, []byte("www\nfail\n"), 0o600); err != nil {
-		t.Fatalf("could not write wordlist: %s", err)
-	}
-
-	if err := r.RunEnumeration(); err == nil {
-		t.Fatal("expected an error when a chunk fails")
-	}
-	requireRunnerOutputContains(t, r, "www.example.com")
-}
-
-func TestRunEnumerationSubdomainsReportsChunkFailure(t *testing.T) {
-	r := newPartialFailureRunner(t)
-	r.options.SubdomainsList = filepath.Join(t.TempDir(), "subdomains.txt")
-	if err := os.WriteFile(r.options.SubdomainsList, []byte("www.example.com\nfail.example.com\n"), 0o600); err != nil {
-		t.Fatalf("could not write subdomain list: %s", err)
-	}
-
-	if err := r.RunEnumeration(); err == nil {
-		t.Fatal("expected an error when a chunk fails")
-	}
-	requireRunnerOutputContains(t, r, "www.example.com")
-}
 
 func writeTestFile(t *testing.T, content string) string {
 	t.Helper()
@@ -125,7 +58,16 @@ func TestRunEnumerationReportsUnreadableInput(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			r := newPartialFailureRunner(t)
+			r := &Runner{
+				tempDir: t.TempDir(),
+				options: &Options{
+					Domains:         goflags.StringSlice{"example.com"},
+					Output:          filepath.Join(t.TempDir(), "output.txt"),
+					Retries:         1,
+					Threads:         1,
+					WildcardThreads: 1,
+				},
+			}
 			tt.setup(r.options)
 
 			err := r.RunEnumeration()
@@ -166,4 +108,45 @@ func TestRunEnumerationHonorsExplicitMode(t *testing.T) {
 		}
 		requireRunnerOutputContains(t, r, "www.example.com")
 	})
+}
+
+// newPartialFailureRunner returns a runner for example.com that resolves every
+// name against a local simulated resolver and writes to a temp output file.
+func newPartialFailureRunner(t *testing.T) *Runner {
+	t.Helper()
+
+	battery, err := simdns.Start(1, simdns.Config{HitPercent: 100})
+	if err != nil {
+		t.Fatalf("could not start simulated resolver: %s", err)
+	}
+	t.Cleanup(battery.Stop)
+
+	resolvers := filepath.Join(t.TempDir(), "resolvers.txt")
+	if err := os.WriteFile(resolvers, []byte(strings.Join(battery.Addrs, "\n")+"\n"), 0o600); err != nil {
+		t.Fatalf("could not write resolvers: %s", err)
+	}
+
+	return &Runner{
+		tempDir: t.TempDir(),
+		options: &Options{
+			Domains:         goflags.StringSlice{"example.com"},
+			ResolversFile:   resolvers,
+			Output:          filepath.Join(t.TempDir(), "output.txt"),
+			Retries:         2,
+			Threads:         10,
+			WildcardThreads: 1,
+		},
+	}
+}
+
+func requireRunnerOutputContains(t *testing.T, r *Runner, want string) {
+	t.Helper()
+
+	data, err := os.ReadFile(r.options.Output)
+	if err != nil {
+		t.Fatalf("could not read output: %s", err)
+	}
+	if !strings.Contains(string(data), want) {
+		t.Fatalf("expected output to contain %q, got %q", want, string(data))
+	}
 }

@@ -87,6 +87,7 @@ func NewResolver(domains []string, retries int, resolvers []string) (*Resolver, 
 	options := dnsx.DefaultOptions
 	options.BaseResolvers = resolvers
 	options.MaxRetries = retries
+	options.QuestionTypes = []uint16{dns.TypeA, dns.TypeAAAA}
 	dnsResolver, err := dnsx.New(options)
 	if err != nil {
 		return nil, fmt.Errorf("could not create dns resolver: %w", err)
@@ -165,13 +166,19 @@ func (w *Resolver) probeWildcardIPs(pattern string, count int) ([]string, probeS
 
 	probe := func() probeState {
 		probeHost := strings.ReplaceAll(pattern, "*.", xid.New().String()+".")
-		in, err := w.client.QueryOne(probeHost)
+		in, err := w.client.QueryMultiple(probeHost)
+		if in != nil {
+			records := append(append([]string{}, in.A...), in.AAAA...)
+			if len(records) > 0 {
+				ips.Append(records...)
+				return probeResolved
+			}
+		}
 		if err != nil || in == nil {
 			return probeFailed
 		}
 		switch in.StatusCodeRaw {
 		case dns.RcodeSuccess:
-			ips.Append(in.A...)
 			return probeResolved
 		case dns.RcodeNameError:
 			return probeNoAnswers
@@ -350,9 +357,9 @@ func (w *Resolver) LookupHost(host string, knownIPs []string) (bool, map[string]
 			// Resolve actual host multiple times to catch round-robin IPs
 			// This is final case tr
 			for i := 0; i < w.probeCount; i++ {
-				in, err := w.client.QueryOne(host)
-				if err == nil && in != nil && in.StatusCodeRaw == dns.RcodeSuccess {
-					for _, record := range in.A {
+				in, _ := w.client.QueryMultiple(host)
+				if in != nil {
+					for _, record := range append(append([]string{}, in.A...), in.AAAA...) {
 						if _, ipExists := cachedValue.IPS.Get(record); ipExists {
 							return true, cachedValue.IPS.GetAll()
 						}

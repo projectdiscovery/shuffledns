@@ -26,34 +26,15 @@ func baseValidOptions(t *testing.T) *Options {
 	}
 }
 
-// An explicit -m path that does not exist must fail at startup. Without the
-// check the exec error is swallowed downstream and the run exits 0 with no
-// output, looking like "no subdomains found".
-func TestValidateMassdnsPath(t *testing.T) {
-	o := baseValidOptions(t)
-	o.MassdnsPath = filepath.Join(t.TempDir(), "no-such-binary")
-	require.Error(t, o.validateOptions())
-
-	o = baseValidOptions(t)
-	o.MassdnsPath = ""
-	require.NoError(t, o.validateOptions(), "empty path triggers the search, it is valid")
-
-	o = baseValidOptions(t)
-	o.MassdnsPath = o.ResolversFile // any existing file passes the existence check
-	require.NoError(t, o.validateOptions())
-}
-
 // Negative concurrency counts are silently accepted: -wt flows into
 // sizedwaitgroup.New, which treats non-positive limits as unbounded, and
-// -t/-batch-size reach massdns and the batcher unchecked.
+// -t reaches the resolver unchecked.
 func TestValidateNumericFlags(t *testing.T) {
 	for name, mutate := range map[string]func(*Options){
 		"negative threads":          func(o *Options) { o.Threads = -5 },
 		"zero threads":              func(o *Options) { o.Threads = 0 },
 		"negative wildcard threads": func(o *Options) { o.WildcardThreads = -10 },
 		"zero wildcard threads":     func(o *Options) { o.WildcardThreads = 0 },
-		"negative batch size":       func(o *Options) { o.BatchSize = -5 },
-		"zero batch size":           func(o *Options) { o.BatchSize = 0 },
 		"negative retries":          func(o *Options) { o.Retries = -1 },
 	} {
 		o := baseValidOptions(t)

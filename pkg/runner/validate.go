@@ -17,38 +17,42 @@ func (options *Options) validateOptions() error {
 		return errors.New("both verbose and silent mode specified")
 	}
 
-	// Check if a list of resolvers was provided and it exists
-	if !fileutil.FileExists(options.ResolversFile) {
-		return errors.New("resolver file doesn't exists")
+	if options.MassdnsPath != "" {
+		gologger.Warning().Msg("-m/-massdns is deprecated and ignored; the native resolver is always used")
+	}
+	if options.MassDnsCmd != "" {
+		gologger.Warning().Msg("-mcmd/-massdns-cmd is deprecated and ignored; the native resolver is always used")
+	}
+	if options.KeepStderr {
+		gologger.Warning().Msg("-retain-stderr is deprecated and ignored; the native resolver is always used")
+	}
+	if options.BatchSize != DefaultBatchSize {
+		gologger.Warning().Msg("-batch-size is deprecated and ignored; the native resolver streams results")
 	}
 
-	// Check if resolvers are blank
-	if blank, err := fileutil.IsEmpty(options.ResolversFile); err == nil {
-		if blank {
-			return errors.New("empty resolver list specified")
+	// Iterative mode recurses from the root servers and needs no resolver list.
+	// For the stub-resolver path, a non-empty resolver file is required.
+	if !options.Iterative {
+		if !fileutil.FileExists(options.ResolversFile) {
+			return errors.New("resolver file doesn't exists")
 		}
-	} else {
-		return fmt.Errorf("could not read resolvers: %w", err)
-	}
-
-	// An explicit massdns path that does not exist used to be noticed only
-	// when the exec failed downstream, where the error is logged and the run
-	// still exits 0 with no output.
-	if options.MassdnsPath != "" && !fileutil.FileExists(options.MassdnsPath) {
-		return fmt.Errorf("massdns binary doesn't exist: %s", options.MassdnsPath)
+		if blank, err := fileutil.IsEmpty(options.ResolversFile); err == nil {
+			if blank {
+				return errors.New("empty resolver list specified")
+			}
+		} else {
+			return fmt.Errorf("could not read resolvers: %w", err)
+		}
 	}
 
 	// Non-positive concurrency values are silently accepted: -wt flows into
-	// sizedwaitgroup.New, which treats them as unbounded, and -t/-batch-size
-	// reach massdns and the batcher unchecked.
+	// sizedwaitgroup.New, which treats them as unbounded, and -t reaches the
+	// resolver unchecked.
 	if options.Threads <= 0 {
 		return errors.New("threads must be at least 1")
 	}
 	if options.WildcardThreads <= 0 {
 		return errors.New("wildcard threads must be at least 1")
-	}
-	if options.BatchSize <= 0 {
-		return errors.New("batch-size must be at least 1")
 	}
 	if options.Retries < 0 {
 		return errors.New("retries cannot be negative")

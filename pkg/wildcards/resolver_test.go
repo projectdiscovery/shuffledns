@@ -136,6 +136,106 @@ func TestLookupHostReturnsSnapshot(t *testing.T) {
 	}
 }
 
+func TestLookupHostDetectsAAAAWildcard(t *testing.T) {
+	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
+	require.NoError(t, err)
+	started := make(chan struct{})
+	done := make(chan error, 1)
+	const wildcardIP = "2001:db8::1"
+	server := &dns.Server{
+		PacketConn:        conn,
+		NotifyStartedFunc: func() { close(started) },
+		Handler: dns.HandlerFunc(func(w dns.ResponseWriter, req *dns.Msg) {
+			response := new(dns.Msg)
+			response.SetReply(req)
+			for _, question := range req.Question {
+				if question.Qtype == dns.TypeAAAA {
+					response.Answer = append(response.Answer, &dns.AAAA{
+						Hdr:  dns.RR_Header{Name: question.Name, Rrtype: dns.TypeAAAA, Class: dns.ClassINET},
+						AAAA: net.ParseIP(wildcardIP),
+					})
+				}
+			}
+			if err := w.WriteMsg(response); err != nil {
+				t.Errorf("write DNS response: %v", err)
+			}
+		}),
+	}
+	go func() { done <- server.ActivateAndServe() }()
+	<-started
+	t.Cleanup(func() {
+		require.NoError(t, server.Shutdown())
+		require.NoError(t, <-done)
+	})
+
+	resolver, err := NewResolver([]string{"example.test"}, 1, []string{conn.LocalAddr().String()})
+	require.NoError(t, err)
+	resolver.SetProbeCount(1)
+
+	isWildcard, ips := resolver.LookupHost("first.example.test", []string{wildcardIP})
+	require.True(t, isWildcard)
+	require.Contains(t, ips, wildcardIP)
+}
+
+func TestLookupHostDetectsWildcardWhenAAAAFails(t *testing.T) {
+	const wildcardIP = "10.0.0.1"
+	for _, mode := range []string{"servfail", "timeout"} {
+		t.Run(mode, func(t *testing.T) {
+			conn, err := net.ListenPacket("udp", "127.0.0.1:0")
+			require.NoError(t, err)
+			started := make(chan struct{})
+			done := make(chan error, 1)
+			server := &dns.Server{
+				PacketConn:        conn,
+				NotifyStartedFunc: func() { close(started) },
+				Handler: dns.HandlerFunc(func(w dns.ResponseWriter, req *dns.Msg) {
+					response := new(dns.Msg)
+					response.SetReply(req)
+					for _, question := range req.Question {
+						switch question.Qtype {
+						case dns.TypeAAAA:
+							if mode == "timeout" {
+								return
+							}
+							response.Rcode = dns.RcodeServerFailure
+						case dns.TypeA:
+							response.Answer = append(response.Answer, &dns.A{
+								Hdr: dns.RR_Header{Name: question.Name, Rrtype: dns.TypeA, Class: dns.ClassINET},
+								A:   net.ParseIP(wildcardIP),
+							})
+						}
+					}
+					if err := w.WriteMsg(response); err != nil {
+						t.Errorf("write DNS response: %v", err)
+					}
+				}),
+			}
+			go func() { done <- server.ActivateAndServe() }()
+			<-started
+			t.Cleanup(func() {
+				require.NoError(t, server.Shutdown())
+				require.NoError(t, <-done)
+			})
+
+			resolver, err := NewResolver([]string{"example.test"}, 1, []string{conn.LocalAddr().String()})
+			require.NoError(t, err)
+			resolver.SetProbeCount(1)
+
+			isWildcard, ips := resolver.LookupHost("first.example.test", []string{wildcardIP})
+			require.True(t, isWildcard)
+			require.Contains(t, ips, wildcardIP)
+
+			resolver, err = NewResolver([]string{"example.test"}, 1, []string{conn.LocalAddr().String()})
+			require.NoError(t, err)
+			resolver.SetProbeCount(1)
+
+			isWildcard, ips = resolver.LookupHost("second.example.test", nil)
+			require.True(t, isWildcard)
+			require.Contains(t, ips, wildcardIP)
+		})
+	}
+}
+
 // Hosts are lower-cased before they are resolved, while the domain keeps the
 // case it was given on the command line.
 func TestLookupHostIgnoresCase(t *testing.T) {
