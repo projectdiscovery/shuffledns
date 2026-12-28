@@ -332,3 +332,29 @@ func TestProcessDomainStreamingTrimsWordlistLines(t *testing.T) {
 		t.Fatalf("expected names %q, got %q", want, string(data))
 	}
 }
+
+func TestWriteChunkLinesReportsFlushError(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("requires /dev/full")
+	}
+	f, err := os.OpenFile("/dev/full", os.O_WRONLY, 0)
+	if err != nil {
+		t.Skipf("/dev/full is unavailable: %s", err)
+	}
+	if err := writeChunkLines(f, []string{"www.example.com"}); err == nil {
+		t.Fatal("expected flush error when writing chunk to /dev/full")
+	}
+}
+
+func TestWriteChunkLinesReportsClosedFileError(t *testing.T) {
+	f, err := os.CreateTemp(t.TempDir(), "chunk-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeChunkLines(f, []string{"www.example.com"}); err == nil {
+		t.Fatal("expected error when flushing chunk to closed file")
+	}
+}
