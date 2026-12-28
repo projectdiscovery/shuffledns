@@ -89,6 +89,8 @@ OPTIMIZATIONS:
    -retries int           Number of retries for dns enumeration (default 5)
    -sw, -strict-wildcard  Perform wildcard check on all found subdomains
    -wt int                Number of concurrent wildcard checks (default 250)
+   -wr, -wildcard-retries int  Number of extra wildcard checks for a level whose checks failed or timed out
+   -w6, -wildcard-aaaa    Check for IPv6 (AAAA) wildcards too
 
 DEBUG:
    -silent         Show only subdomains in output

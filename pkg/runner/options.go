@@ -51,6 +51,14 @@ type Options struct {
 	// (yes, no or unknown) is first known or changes; the last call for a zone holds its
 	// final verdict. Calls are serialized. It is reporting only and does not change filtering.
 	OnWildcardVerdict func(zone string, verdict wildcards.Verdict)
+
+	// WildcardProbeRetries is the number of extra wildcard probes sent, one by one, for a
+	// level whose probes all failed or timed out, before the level is treated as not being
+	// a wildcard. 0 (the default) keeps the usual number of tries.
+	WildcardProbeRetries int
+	// WildcardAAAA makes the wildcard check ask for AAAA records too, so a level whose
+	// random names only have IPv6 addresses is seen as a wildcard. Off by default.
+	WildcardAAAA bool
 }
 
 var DefaultOptions = Options{
@@ -103,6 +111,8 @@ func ParseOptions() *Options {
 		flagSet.IntVar(&options.Retries, "retries", 5, "Number of retries for dns enumeration"),
 		flagSet.BoolVarP(&options.StrictWildcard, "strict-wildcard", "sw", false, "Perform wildcard check on all found subdomains"),
 		flagSet.IntVar(&options.WildcardThreads, "wt", 250, "Number of concurrent wildcard checks"),
+		flagSet.IntVarP(&options.WildcardProbeRetries, "wildcard-retries", "wr", 0, "Number of extra wildcard checks for a level whose checks failed or timed out"),
+		flagSet.BoolVarP(&options.WildcardAAAA, "wildcard-aaaa", "w6", false, "Check for IPv6 (AAAA) wildcards too"),
 		flagSet.BoolVar(&options.KeepStderr, "retain-stderr", false, "Capture and store massdns stderr output (default: discard)"),
 		flagSet.IntVar(&options.BatchSize, "batch-size", DefaultBatchSize, "Number of lines per chunk for incremental processing"),
 		flagSet.BoolVar(&options.FilterInternalIPs, "filter-internal-ips", false, "Filter out internal/private IP addresses (0.0.0.0 is always filtered)"),

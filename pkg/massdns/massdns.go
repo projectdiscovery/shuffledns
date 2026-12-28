@@ -59,6 +59,12 @@ type Options struct {
 	// first known or changes (see wildcards.Resolver.SetZoneVerdictCallback). It is
 	// reporting only and does not change filtering.
 	OnWildcardVerdict func(zone string, verdict wildcards.Verdict)
+
+	// WildcardProbeRetries is the number of extra wildcard probes sent for a level whose
+	// probes all failed, before it is treated as not being a wildcard (0: none).
+	WildcardProbeRetries int
+	// WildcardAAAA makes the wildcard check ask for AAAA records too, not only A.
+	WildcardAAAA bool
 }
 
 func New(options Options) (*Instance, error) {
@@ -81,6 +87,12 @@ func New(options Options) (*Instance, error) {
 
 	if options.OnWildcardVerdict != nil {
 		resolver.SetZoneVerdictCallback(options.OnWildcardVerdict)
+	}
+	resolver.SetProbeRetries(options.WildcardProbeRetries)
+	if options.WildcardAAAA {
+		if err := resolver.EnableAAAA(); err != nil {
+			return nil, err
+		}
 	}
 
 	wildcardStore := wildcards.NewStore()

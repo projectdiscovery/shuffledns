@@ -53,6 +53,9 @@ func (options *Options) validateOptions() error {
 	if options.Retries < 0 {
 		return errors.New("retries cannot be negative")
 	}
+	if options.WildcardProbeRetries < 0 {
+		return errors.New("wildcard-retries cannot be negative")
+	}
 
 	switch options.Mode {
 	case "bruteforce":

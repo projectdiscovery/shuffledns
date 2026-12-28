@@ -36,6 +36,15 @@ type Resolver struct {
 
 	probeCount int
 
+	// probeRetries is the number of extra probes sent one by one for a level whose
+	// probes all failed, before the level is given up (see SetProbeRetries)
+	probeRetries int
+
+	// dnsxOptions are the options client was created with, used to create aaaaClient
+	dnsxOptions dnsx.Options
+	// aaaaClient, if set, asks for AAAA records too when probing a level (see EnableAAAA)
+	aaaaClient *dnsx.DNSX
+
 	// verdictMu guards verdicts and onVerdict
 	verdictMu sync.Mutex
 	verdicts  map[string]Verdict
@@ -92,8 +101,33 @@ func NewResolver(domains []string, retries int, resolvers []string) (*Resolver, 
 		return nil, fmt.Errorf("could not create dns resolver: %w", err)
 	}
 	resolver.client = dnsResolver
+	resolver.dnsxOptions = options
 
 	return resolver, nil
+}
+
+// SetProbeRetries sets how many more probes are sent, one by one, for a level whose
+// probes all failed (timeout, SERVFAIL...) before the level is given up and treated as
+// not being a wildcard. The default, 0, keeps the usual maxFailedProbes failures.
+func (w *Resolver) SetProbeRetries(retries int) {
+	if retries > 0 {
+		w.probeRetries = retries
+	}
+}
+
+// EnableAAAA makes the wildcard check ask for AAAA records too, so that a level whose
+// random names only have IPv6 addresses is seen as a wildcard. Its IPv6 addresses are
+// returned with the IPv4 ones. By default only A records are checked.
+// It must be called before the resolver is used.
+func (w *Resolver) EnableAAAA() error {
+	options := w.dnsxOptions
+	options.QuestionTypes = []uint16{dns.TypeAAAA}
+	client, err := dnsx.New(options)
+	if err != nil {
+		return fmt.Errorf("could not create aaaa dns resolver: %w", err)
+	}
+	w.aaaaClient = client
+	return nil
 }
 
 // SetProbeCount sets the number of probes to use for wildcard detection.
@@ -158,8 +192,9 @@ const (
 // probeWildcardIPs probes the given wildcard pattern up to count times and returns all IPs found.
 // The first queries run one by one until one doesn't fail: if it returns NXDOMAIN, the level is not
 // a wildcard. The remaining queries run in parallel.
-// After maxFailedProbes failures in a row, it returns probeGaveUp and the level is treated as
-// not being a wildcard.
+// After maxFailedProbes (plus probeRetries) failures in a row, it returns probeGaveUp and the level
+// is treated as not being a wildcard. With probeRetries set, up to probeRetries more queries run
+// one by one before that.
 func (w *Resolver) probeWildcardIPs(pattern string, count int) ([]string, probeState) {
 	ips := sliceutil.NewSyncSlice[string]()
 
@@ -172,31 +207,48 @@ func (w *Resolver) probeWildcardIPs(pattern string, count int) ([]string, probeS
 		switch in.StatusCodeRaw {
 		case dns.RcodeSuccess:
 			ips.Append(in.A...)
-			return probeResolved
 		case dns.RcodeNameError:
 			return probeNoAnswers
 		default:
 			return probeFailed
 		}
+		if w.aaaaClient == nil {
+			return probeResolved
+		}
+		// NXDOMAIN holds for every record type, but an address for A doesn't say
+		// anything about AAAA, so ask for it too.
+		in6, err := w.aaaaClient.QueryOne(probeHost)
+		if err == nil && in6 != nil && in6.StatusCodeRaw == dns.RcodeSuccess {
+			ips.Append(in6.AAAA...)
+			return probeResolved
+		}
+		if len(in.A) > 0 {
+			// the level answers for random names anyway
+			return probeResolved
+		}
+		// no IPv4 address and the IPv6 question failed: nothing is known yet
+		return probeFailed
 	}
 
 	value, _ := w.failedProbes.LoadOrStore(pattern, new(atomic.Int32))
 	failures := value.(*atomic.Int32)
 
 	state := probeFailed
-	remaining := count
+	remaining := count + w.probeRetries
 	for state == probeFailed && remaining > 0 {
 		state = probe()
 		remaining--
 		if state != probeFailed {
 			failures.Store(0)
-		} else if failures.Add(1) >= maxFailedProbes {
+		} else if failures.Add(1) >= int32(maxFailedProbes+w.probeRetries) {
 			return nil, probeGaveUp
 		}
 	}
 	if state != probeResolved {
 		return nil, state
 	}
+	// the retries only replace failed probes: the parallel probes stay at most count-1
+	remaining = min(remaining, count-1)
 
 	var wg sync.WaitGroup
 	for range remaining {
