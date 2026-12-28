@@ -75,6 +75,7 @@ func (r *Runner) massdnsOptions() massdns.Options {
 		Shard:                  r.options.Shard,
 		ResumeFile:             r.options.ResumeFile,
 		OnResult:               r.options.OnResult,
+		OnWildcardVerdict:      r.options.OnWildcardVerdict,
 	}
 }
 
