@@ -6,6 +6,7 @@ import (
 	"github.com/projectdiscovery/goflags"
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/retryabledns"
+	"github.com/projectdiscovery/shuffledns/pkg/wildcards"
 	updateutils "github.com/projectdiscovery/utils/update"
 )
 
@@ -45,6 +46,11 @@ type Options struct {
 	FilterInternalIPs      bool // FilterInternalIPs controls whether to filter out internal/private IP addresses
 
 	OnResult func(*retryabledns.DNSData)
+
+	// OnWildcardVerdict, if set, is called each time the wildcard verdict of a zone
+	// (yes, no or unknown) is first known or changes; the last call for a zone holds its
+	// final verdict. Calls are serialized. It is reporting only and does not change filtering.
+	OnWildcardVerdict func(zone string, verdict wildcards.Verdict)
 }
 
 var DefaultOptions = Options{
