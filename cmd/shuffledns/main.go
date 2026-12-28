@@ -1,6 +1,11 @@
 package main
 
 import (
+	"context"
+	"os"
+	"os/signal"
+	"syscall"
+
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/shuffledns/pkg/runner"
 )
@@ -14,7 +19,13 @@ func main() {
 		gologger.Fatal().Msgf("Could not create runner: %s\n", err)
 	}
 
-	err = massdnsRunner.RunEnumeration()
+	// An interrupt cancels the run, which kills the massdns process it spawned
+	// and waits for it: without this, a Ctrl-C or a supervisor's SIGTERM ended
+	// this process and left massdns running on its own.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	err = massdnsRunner.RunEnumerationWithContext(ctx)
 	massdnsRunner.Close()
 	if err != nil {
 		gologger.Fatal().Msgf("Could not run enumeration: %s\n", err)
