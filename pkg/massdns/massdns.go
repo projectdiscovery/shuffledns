@@ -62,14 +62,26 @@ type Options struct {
 }
 
 func New(options Options) (*Instance, error) {
+	// The wildcard probes go to the resolvers the run itself uses. They used to
+	// go to the hardcoded public list whenever -tr was not given, so a run with
+	// its own -r resolvers probed a zone through 8.8.8.8: for an internal zone
+	// that answers NXDOMAIN, and behind a network where the public resolvers are
+	// unreachable it answers nothing, so -sw silently filtered nothing.
 	var resolvers []string
-	if options.TrustedResolvers != "" {
+	switch {
+	case options.TrustedResolvers != "":
 		var err error
 		resolvers, err = wildcards.LoadResolversFromFile(options.TrustedResolvers)
 		if err != nil {
 			return nil, err
 		}
-	} else {
+	case options.ResolversFile != "":
+		var err error
+		resolvers, err = wildcards.LoadResolversFromFile(options.ResolversFile)
+		if err != nil {
+			return nil, err
+		}
+	default:
 		resolvers = trustedResolvers
 	}
 
