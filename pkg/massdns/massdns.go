@@ -1,6 +1,8 @@
 package massdns
 
 import (
+	"fmt"
+
 	"github.com/projectdiscovery/retryabledns"
 	"github.com/projectdiscovery/shuffledns/pkg/wildcards"
 )
@@ -68,6 +70,11 @@ func New(options Options) (*Instance, error) {
 		resolvers, err = wildcards.LoadResolversFromFile(options.TrustedResolvers)
 		if err != nil {
 			return nil, err
+		}
+		// An empty list reaches the DNS client as "resolvers list must not be
+		// empty", which does not say which file the user passed or why.
+		if len(resolvers) == 0 {
+			return nil, fmt.Errorf("trusted resolver list has no resolvers: %s", options.TrustedResolvers)
 		}
 	} else {
 		resolvers = trustedResolvers

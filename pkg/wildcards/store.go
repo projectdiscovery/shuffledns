@@ -2,7 +2,6 @@ package wildcards
 
 import (
 	"bufio"
-	"errors"
 	"os"
 	"strings"
 
@@ -44,25 +43,25 @@ func (s *Store) IsEmpty() bool {
 	return s.wildcards.IsEmpty()
 }
 
-func (s *Store) SaveToFile(file string) error {
-	if s.wildcards.IsEmpty() {
-		return errors.New("no wildcards")
-	}
-
+// SaveToFile writes the wildcard addresses to file, one per line. An empty store
+// writes an empty file: finding no wildcards is a result, and the file existing
+// with nothing in it says so, while a file that could not be written is an error.
+func (s *Store) SaveToFile(file string) (retErr error) {
 	f, err := os.Create(file)
 	if err != nil {
 		return err
 	}
 	defer func() {
-		_ = f.Close()
+		if closeErr := f.Close(); closeErr != nil && retErr == nil {
+			retErr = closeErr
+		}
 	}()
 
 	bw := bufio.NewWriter(f)
-	err = s.Iterate(func(k string) error {
+	if err := s.Iterate(func(k string) error {
 		_, err := bw.WriteString(k + "\n")
 		return err
-	})
-	if err != nil {
+	}); err != nil {
 		return err
 	}
 

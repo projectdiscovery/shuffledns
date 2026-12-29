@@ -147,8 +147,8 @@ func (r *Runner) processDomain() error {
 	err = massdns.ProcessDomainStreaming(context.Background(), inputFile)
 
 	// Save the wildcards collected so far, even if some chunks failed
-	if r.options.WildcardOutputFile != "" {
-		_ = massdns.DumpWildcardsToFile(r.options.WildcardOutputFile)
+	if dumpErr := r.dumpWildcards(massdns); dumpErr != nil && err == nil {
+		err = dumpErr
 	}
 
 	if err != nil {
@@ -156,6 +156,19 @@ func (r *Runner) processDomain() error {
 	}
 
 	gologger.Info().Msgf("Finished resolving.\n")
+	return nil
+}
+
+// dumpWildcards writes the wildcard addresses collected so far when -wildcard-output
+// was given. The error used to be dropped: a file that could not be written left the
+// run exiting 0 with no wildcard file and no message.
+func (r *Runner) dumpWildcards(instance *massdns.Instance) error {
+	if r.options.WildcardOutputFile == "" {
+		return nil
+	}
+	if err := instance.DumpWildcardsToFile(r.options.WildcardOutputFile); err != nil {
+		return fmt.Errorf("could not write wildcard output file %s: %w", r.options.WildcardOutputFile, err)
+	}
 	return nil
 }
 
@@ -214,8 +227,8 @@ func (r *Runner) processSubdomains() error {
 	}
 
 	// Save the wildcards collected so far, even if some chunks failed
-	if r.options.WildcardOutputFile != "" {
-		_ = massdns.DumpWildcardsToFile(r.options.WildcardOutputFile)
+	if dumpErr := r.dumpWildcards(massdns); dumpErr != nil && err == nil {
+		err = dumpErr
 	}
 
 	if err != nil {
@@ -259,8 +272,8 @@ func (r *Runner) processExistingOutput() error {
 		return fmt.Errorf("could not process existing massdns output: %w", err)
 	}
 
-	if r.options.WildcardOutputFile != "" {
-		_ = massdns.DumpWildcardsToFile(r.options.WildcardOutputFile)
+	if err := r.dumpWildcards(massdns); err != nil {
+		return err
 	}
 
 	gologger.Info().Msgf("Finished processing existing output.\n")
