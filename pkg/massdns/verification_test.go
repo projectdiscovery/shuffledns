@@ -29,13 +29,13 @@ func verificationServer(t *testing.T) string {
 		response.SetReply(req)
 		question := req.Question[0]
 		name := strings.ToLower(question.Name)
-		switch {
-		case name == "ok.test.":
+		switch name {
+		case "ok.test.":
 			response.Answer = append(response.Answer, &dns.A{
 				Hdr: dns.RR_Header{Name: question.Name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 60},
 				A:   net.IPv4(192, 0, 2, 10),
 			})
-		case name == "broken.test.":
+		case "broken.test.":
 			response.Rcode = dns.RcodeServerFailure
 		}
 		_ = w.WriteMsg(response)
