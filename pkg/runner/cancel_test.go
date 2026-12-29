@@ -80,7 +80,10 @@ func TestCancellingTheRunKillsTheMassdnsChild(t *testing.T) {
 	cancel()
 
 	select {
-	case <-done:
+	case err := <-done:
+		if err == nil {
+			t.Fatalf("the run reported success after its context was cancelled")
+		}
 	case <-time.After(15 * time.Second):
 		t.Fatalf("the run did not return after the context was cancelled")
 	}
