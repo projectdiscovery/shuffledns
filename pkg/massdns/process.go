@@ -392,7 +392,10 @@ func (instance *Instance) filterWildcards(st *store.Store) error {
 // does not resolve.
 func (instance *Instance) verifyWithTrustedResolver(resolver *dnsx.DNSX, hostname string) (*retryabledns.DNSData, bool) {
 	resp, err := resolver.QueryOne(hostname)
-	if err != nil || resp == nil {
+	// With several trusted resolvers the retries rotate between them: a later
+	// attempt can fail after an earlier one already answered, and the client
+	// then returns that answer together with the error. An answer is kept.
+	if resp == nil || (err != nil && resp.StatusCode == "") {
 		return nil, true
 	}
 	switch resp.StatusCodeRaw {

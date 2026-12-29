@@ -37,6 +37,8 @@ func verificationServer(t *testing.T) string {
 			})
 		case "broken.test.":
 			response.Rcode = dns.RcodeServerFailure
+		case "nx.test.":
+			response.Rcode = dns.RcodeNameError
 		}
 		_ = w.WriteMsg(response)
 	})}
@@ -73,6 +75,34 @@ func TestVerifyWithTrustedResolverDistinguishesFailureFromNegative(t *testing.T)
 
 	_, failed = instance.verifyWithTrustedResolver(resolver, "broken.test")
 	require.True(t, failed, "SERVFAIL is a failure, not a negative answer")
+}
+
+// A negative answer stays a negative answer when another trusted resolver in
+// the list fails: the retries rotate, and the last attempt may hit the one
+// that does not answer.
+func TestVerifyWithTrustedResolverKeepsNegativeWhenAnotherResolverFails(t *testing.T) {
+	instance := &Instance{options: Options{}}
+	server := verificationServer(t)
+
+	resp, failed := instance.verifyWithTrustedResolver(newVerificationResolver(t, []string{server}), "nx.test")
+	require.False(t, failed, "NXDOMAIN is a real negative")
+	require.Empty(t, resp.A)
+
+	options := dnsx.DefaultOptions
+	options.BaseResolvers = []string{server, "127.0.0.1:1"}
+	options.MaxRetries = 5
+	options.Timeout = time.Second
+	resolver, err := dnsx.New(options)
+	require.NoError(t, err)
+	for _, host := range []string{"nx.test", "empty.test", "nx.test", "empty.test"} {
+		resp, failed := instance.verifyWithTrustedResolver(resolver, host)
+		require.False(t, failed, "%s answered negatively by one resolver", host)
+		require.Empty(t, resp.A)
+	}
+	for i := 0; i < 4; i++ {
+		_, failed := instance.verifyWithTrustedResolver(resolver, "broken.test")
+		require.True(t, failed, "SERVFAIL with an unreachable resolver is still a failure")
+	}
 }
 
 // A resolver that cannot be reached at all must be a failure for every host.
