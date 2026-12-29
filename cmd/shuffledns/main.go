@@ -24,6 +24,11 @@ func main() {
 	// this process and left massdns running on its own.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// The first signal cancels the run, a second one ends the process at once.
+	go func() {
+		<-ctx.Done()
+		stop()
+	}()
 
 	err = massdnsRunner.RunEnumerationWithContext(ctx)
 	massdnsRunner.Close()
