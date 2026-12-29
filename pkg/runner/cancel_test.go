@@ -1,10 +1,11 @@
+//go:build !windows
+
 package runner
 
 import (
 	"context"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -21,10 +22,6 @@ import (
 // The fake massdns writes its own pid and then blocks, so the test can tell
 // whether cancelling the run killed it.
 func TestCancellingTheRunKillsTheMassdnsChild(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the fake massdns is a shell script")
-	}
-
 	dir := t.TempDir()
 	pidFile := filepath.Join(dir, "child.pid")
 	script := filepath.Join(dir, "massdns")
