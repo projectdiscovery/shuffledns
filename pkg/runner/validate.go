@@ -7,6 +7,7 @@ import (
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/gologger/formatter"
 	"github.com/projectdiscovery/gologger/levels"
+	"github.com/projectdiscovery/shuffledns/pkg/wildcards"
 	fileutil "github.com/projectdiscovery/utils/file"
 )
 
@@ -29,6 +30,19 @@ func (options *Options) validateOptions() error {
 		}
 	} else {
 		return fmt.Errorf("could not read resolvers: %w", err)
+	}
+
+	// A trusted resolver list that names no resolvers used to be accepted: every
+	// verification query then failed, every host was dropped as unverified, and
+	// the run exited 0 with an empty output, looking like "nothing resolves".
+	if options.TrustedResolvers != "" {
+		trusted, err := wildcards.LoadResolversFromFile(options.TrustedResolvers)
+		if err != nil {
+			return fmt.Errorf("could not read trusted resolvers: %w", err)
+		}
+		if len(trusted) == 0 {
+			return fmt.Errorf("trusted resolver list has no resolvers: %s", options.TrustedResolvers)
+		}
 	}
 
 	// An explicit massdns path that does not exist used to be noticed only

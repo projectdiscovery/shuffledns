@@ -15,8 +15,10 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/miekg/dns"
 	"github.com/projectdiscovery/dnsx/libs/dnsx"
 	"github.com/projectdiscovery/gologger"
+	"github.com/projectdiscovery/retryabledns"
 	"github.com/projectdiscovery/shuffledns/pkg/parser"
 	"github.com/projectdiscovery/shuffledns/pkg/store"
 	"github.com/projectdiscovery/shuffledns/pkg/wildcards"
@@ -383,6 +385,27 @@ func (instance *Instance) filterWildcards(st *store.Store) error {
 	})
 }
 
+// verifyWithTrustedResolver asks the trusted resolver for the host. The second
+// return value says the lookup itself failed (timeout, no usable resolvers,
+// SERVFAIL, REFUSED), which is not a negative answer: nothing was learned about
+// the host. Only NXDOMAIN and a NOERROR answer with no address mean the host
+// does not resolve.
+func (instance *Instance) verifyWithTrustedResolver(resolver *dnsx.DNSX, hostname string) (*retryabledns.DNSData, bool) {
+	resp, err := resolver.QueryOne(hostname)
+	// With several trusted resolvers the retries rotate between them: a later
+	// attempt can fail after an earlier one already answered, and the client
+	// then returns that answer together with the error. An answer is kept.
+	if resp == nil || (err != nil && resp.StatusCode == "") {
+		return nil, true
+	}
+	switch resp.StatusCodeRaw {
+	case dns.RcodeSuccess, dns.RcodeNameError:
+		return resp, false
+	default:
+		return nil, true
+	}
+}
+
 func (instance *Instance) writeOutput(store *store.Store) (retErr error) {
 	// Write the unique deduplicated output to the file or stdout
 	// depending on what the user has asked.
@@ -412,6 +435,8 @@ func (instance *Instance) writeOutput(store *store.Store) (retErr error) {
 
 	// write count of resolved hosts
 	var resolvedCount atomic.Int32
+	// hosts the trusted resolver gave no answer for: unverified, not unresolvable
+	var unverifiedCount atomic.Int32
 	writeErr := &firstError{}
 
 	// if trusted resolvers are specified verify the results
@@ -445,23 +470,30 @@ func (instance *Instance) writeOutput(store *store.Store) (retErr error) {
 				defer swg.Done()
 
 				if dnsResolver != nil {
-					if resp, err := dnsResolver.QueryOne(hostname); err != nil || len(resp.A) == 0 {
+					resp, failed := instance.verifyWithTrustedResolver(dnsResolver, hostname)
+					if failed {
+						// the trusted resolver gave no answer: the host is unverified,
+						// not known to not resolve, and it is counted as such
+						unverifiedCount.Add(1)
+						gologger.Info().Msgf("could not verify with trusted resolver - skipping: %s", hostname)
+						return
+					}
+					if len(resp.A) == 0 {
 						gologger.Info().Msgf("not resolved with trusted resolver - skipping: %s", hostname)
 						return
-					} else {
-						// perform a last check on wildcards ip in case some hosts sneaked due to bad resolvers
-						for _, ip := range resp.A {
-							if instance.wildcardStore.Has(ip) {
-								gologger.Info().Msgf("resolved with trusted resolver but is a wildcard - skipping: %s", hostname)
-								return
-							}
+					}
+					// perform a last check on wildcards ip in case some hosts sneaked due to bad resolvers
+					for _, ip := range resp.A {
+						if instance.wildcardStore.Has(ip) {
+							gologger.Info().Msgf("resolved with trusted resolver but is a wildcard - skipping: %s", hostname)
+							return
 						}
+					}
 
-						gologger.Info().Msgf("resolved with trusted resolver: %s", hostname)
+					gologger.Info().Msgf("resolved with trusted resolver: %s", hostname)
 
-						if instance.options.OnResult != nil {
-							instance.options.OnResult(resp)
-						}
+					if instance.options.OnResult != nil {
+						instance.options.OnResult(resp)
 					}
 				}
 
@@ -496,6 +528,9 @@ func (instance *Instance) writeOutput(store *store.Store) (retErr error) {
 	swg.Wait()
 
 	gologger.Info().Msgf("Total resolved: %d\n", resolvedCount.Load())
+	if unverified := unverifiedCount.Load(); unverified > 0 {
+		gologger.Info().Msgf("%d host(s) were dropped unverified: the trusted resolver did not answer for them\n", unverified)
+	}
 
 	if err := writeErr.get(); err != nil {
 		return fmt.Errorf("could not write output: %w", err)
