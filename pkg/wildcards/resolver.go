@@ -347,17 +347,20 @@ func (w *Resolver) LookupHost(host string, knownIPs []string) (bool, map[string]
 				}
 			}
 
-			// Resolve actual host multiple times to catch round-robin IPs
-			// This is final case tr
+			// Resolve the host a few times to catch round-robin answers. It is
+			// wildcard noise only when every address it answers with is one the
+			// wildcard answered with: a host that also has an address of its own
+			// is a real result, and matching a single answer used to hide it.
+			var answered []string
 			for i := 0; i < w.probeCount; i++ {
 				in, err := w.client.QueryOne(host)
-				if err == nil && in != nil && in.StatusCodeRaw == dns.RcodeSuccess {
-					for _, record := range in.A {
-						if _, ipExists := cachedValue.IPS.Get(record); ipExists {
-							return true, cachedValue.IPS.GetAll()
-						}
-					}
+				if err != nil || in == nil || in.StatusCodeRaw != dns.RcodeSuccess {
+					continue
 				}
+				answered = append(answered, in.A...)
+			}
+			if len(answered) > 0 && onlyWildcardAnswers(answered, cachedValue.IPS) {
+				return true, cachedValue.IPS.GetAll()
 			}
 		}
 	}
@@ -370,6 +373,19 @@ func (w *Resolver) LookupHost(host string, knownIPs []string) (bool, map[string]
 	}
 
 	return false, wildcards
+}
+
+// onlyWildcardAnswers reports whether every address the host answered with is a
+// known wildcard address. A wildcard zone answers every name under it with the
+// same address, so a host that answered with that address and nothing else is
+// noise; a host that also answered with an address of its own is not.
+func onlyWildcardAnswers(addresses []string, wildcardIPs *mapsutil.SyncLockMap[string, struct{}]) bool {
+	for _, address := range addresses {
+		if _, ok := wildcardIPs.Get(address); !ok {
+			return false
+		}
+	}
+	return true
 }
 
 func (w *Resolver) GetAllWildcardIPs() map[string]struct{} {
