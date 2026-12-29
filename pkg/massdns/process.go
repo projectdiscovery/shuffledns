@@ -395,6 +395,23 @@ func (instance *Instance) filterWildcards(st *store.Store) error {
 	})
 }
 
+// allWildcardAddresses reports whether every address the resolver returned is a
+// known wildcard address. A wildcard domain answers every name under it with the
+// same address, so a host that resolved to that address and to nothing else is
+// wildcard noise. A host that also has an address of its own is not: one match
+// must not hide the host, which is why this asks for all of them.
+func allWildcardAddresses(addresses []string, wildcardStore *wildcards.Store) bool {
+	if len(addresses) == 0 {
+		return false
+	}
+	for _, ip := range addresses {
+		if !wildcardStore.Has(ip) {
+			return false
+		}
+	}
+	return true
+}
+
 func (instance *Instance) writeOutput(store *store.Store) (retErr error) {
 	// Write the unique deduplicated output to the file or stdout
 	// depending on what the user has asked.
@@ -461,12 +478,14 @@ func (instance *Instance) writeOutput(store *store.Store) (retErr error) {
 						gologger.Info().Msgf("not resolved with trusted resolver - skipping: %s", hostname)
 						return
 					} else {
-						// perform a last check on wildcards ip in case some hosts sneaked due to bad resolvers
-						for _, ip := range resp.A {
-							if instance.wildcardStore.Has(ip) {
-								gologger.Info().Msgf("resolved with trusted resolver but is a wildcard - skipping: %s", hostname)
-								return
-							}
+						// Perform a last check on wildcard addresses in case some hosts
+						// sneaked in due to bad resolvers. Only a host whose every
+						// address is a wildcard one is noise: a host that also has an
+						// address of its own is a real result, and dropping it because
+						// one of its addresses matched hid it completely.
+						if allWildcardAddresses(resp.A, instance.wildcardStore) {
+							gologger.Info().Msgf("resolved with trusted resolver but is a wildcard - skipping: %s", hostname)
+							return
 						}
 
 						gologger.Info().Msgf("resolved with trusted resolver: %s", hostname)
