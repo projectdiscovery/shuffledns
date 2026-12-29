@@ -118,3 +118,35 @@ func TestValidateInputFilesExist(t *testing.T) {
 	o.Wordlist = real
 	require.NoError(t, o.validateOptions())
 }
+
+// A trusted resolver list that names no resolvers fails at startup naming the
+// file, instead of failing later in the DNS client with a message that does not
+// say which file the user passed.
+func TestValidateTrustedResolversHasResolvers(t *testing.T) {
+	write := func(content string) string {
+		path := filepath.Join(t.TempDir(), "trusted.txt")
+		require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+		return path
+	}
+
+	for name, content := range map[string]string{
+		"empty":          "",
+		"blank lines":    "\n\n   \n",
+		"only comments":  "# a note\n# another\n",
+		"comment blanks": "\n# note\n  \n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			o := baseValidOptions(t)
+			o.TrustedResolvers = write(content)
+			require.ErrorContains(t, o.validateOptions(), "has no resolvers")
+		})
+	}
+
+	o := baseValidOptions(t)
+	o.TrustedResolvers = write("# a note\n1.1.1.1\n")
+	require.NoError(t, o.validateOptions())
+
+	o = baseValidOptions(t)
+	o.TrustedResolvers = ""
+	require.NoError(t, o.validateOptions(), "no trusted resolvers means no verification")
+}
