@@ -112,6 +112,10 @@ func (instance *Instance) Run(ctx context.Context) error {
 	}
 	defer shstore.Close()
 
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
 	// parse the input file
 	gologger.Info().Msgf("Started parsing massdns input\n")
 	now := time.Now()
@@ -131,6 +135,10 @@ func (instance *Instance) Run(ctx context.Context) error {
 		gologger.Info().Msgf("Root domain extraction completed in %s\n", time.Since(now))
 	}
 
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
 	// Perform wildcard filtering only if domain name has been specified
 	if len(instance.options.Domains) > 0 {
 		gologger.Info().Msgf("Started removing wildcards records\n")
@@ -140,6 +148,10 @@ func (instance *Instance) Run(ctx context.Context) error {
 			return fmt.Errorf("could not filter wildcards: %w", err)
 		}
 		gologger.Info().Msgf("Wildcard removal completed in %s\n", time.Since(now))
+	}
+
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 
 	gologger.Info().Msgf("Finished enumeration, started writing output\n")
@@ -567,6 +579,11 @@ func (instance *Instance) ProcessDomainStreaming(ctx context.Context, wordlistFi
 			if len(permutations) == 0 {
 				return
 			}
+			// a cancelled run spawns no more massdns
+			if err := ctx.Err(); err != nil {
+				chunkErr.set(fmt.Errorf("chunk %d: %w", chunkNum, err))
+				return
+			}
 
 			gologger.Info().Msgf("Processing chunk %d (%d permutations, total: %d)\n",
 				chunkNum, len(permutations), permutationCount.Load())
@@ -635,6 +652,9 @@ func (instance *Instance) ProcessDomainStreaming(ctx context.Context, wordlistFi
 	// Read wordlist and generate permutations on-the-fly
 	scanner := bufio.NewScanner(wordlistFile)
 	for scanner.Scan() {
+		if ctx.Err() != nil {
+			break
+		}
 		// RFC4343 - case insensitive domain
 		text := strings.ToLower(strings.TrimSpace(scanner.Text()))
 		if text == "" {
@@ -652,6 +672,11 @@ func (instance *Instance) ProcessDomainStreaming(ctx context.Context, wordlistFi
 	// Stop the batcher and wait for completion
 	bulkWriter.Stop()
 	bulkWriter.WaitDone()
+
+	// a cancelled run stops here, before the wildcard and output steps
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("run cancelled: %w", err)
+	}
 
 	if err := scanner.Err(); err != nil {
 		return fmt.Errorf("error reading wordlist: %w", err)
@@ -719,6 +744,11 @@ func (instance *Instance) ProcessSubdomainsStreaming(ctx context.Context, subdom
 		batcher.WithFlushCallback[string](func(subdomains []string) {
 			chunkNum++
 			if len(subdomains) == 0 {
+				return
+			}
+			// a cancelled run spawns no more massdns
+			if err := ctx.Err(); err != nil {
+				chunkErr.set(fmt.Errorf("chunk %d: %w", chunkNum, err))
 				return
 			}
 
@@ -789,6 +819,9 @@ func (instance *Instance) ProcessSubdomainsStreaming(ctx context.Context, subdom
 	// Read subdomains and stream them to batcher
 	scanner := bufio.NewScanner(subdomainReader)
 	for scanner.Scan() {
+		if ctx.Err() != nil {
+			break
+		}
 		// RFC4343 - case insensitive domain
 		subdomain := strings.ToLower(strings.TrimSpace(scanner.Text()))
 		if subdomain == "" {
@@ -802,6 +835,11 @@ func (instance *Instance) ProcessSubdomainsStreaming(ctx context.Context, subdom
 	// Stop the batcher and wait for completion
 	bulkWriter.Stop()
 	bulkWriter.WaitDone()
+
+	// a cancelled run stops here, before the wildcard and output steps
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("run cancelled: %w", err)
+	}
 
 	if err := scanner.Err(); err != nil {
 		return fmt.Errorf("error reading subdomains: %w", err)

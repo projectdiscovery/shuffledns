@@ -74,37 +74,46 @@ func (r *Runner) findBinary() string {
 }
 
 // RunEnumeration sets up the input layer for giving input to massdns
-// binary and runs the actual enumeration
+// binary and runs the actual enumeration. It cannot be interrupted: use
+// RunEnumerationWithContext to stop the run, and the massdns it spawned, when a
+// caller or a signal says so.
 func (r *Runner) RunEnumeration() error {
+	return r.RunEnumerationWithContext(context.Background())
+}
+
+// RunEnumerationWithContext is RunEnumeration with a context that cancels the
+// run. Cancelling it kills the massdns process the run spawned and waits for it,
+// so an interrupted run does not leave one behind.
+func (r *Runner) RunEnumerationWithContext(ctx context.Context) error {
 	switch r.options.Mode {
 	case "bruteforce":
-		return r.processDomain()
+		return r.processDomain(ctx)
 	case "resolve":
-		return r.processSubdomains()
+		return r.processSubdomains(ctx)
 	case "filter":
-		return r.processExistingOutput()
+		return r.processExistingOutput(ctx)
 	}
 
 	// No explicit mode (programmatic callers): infer it from the input flags.
 	// Handle only wildcard filtering on existing massdns output
 	if r.options.MassdnsRaw != "" {
-		return r.processExistingOutput()
+		return r.processExistingOutput(ctx)
 	}
 
 	// Handle a domain to bruteforce with wordlist
 	if r.options.Wordlist != "" {
-		return r.processDomain()
+		return r.processDomain(ctx)
 	}
 
 	// Handle a list of subdomains to resolve
 	if r.options.SubdomainsList != "" || fileutil.HasStdin() {
-		return r.processSubdomains()
+		return r.processSubdomains(ctx)
 	}
 	return nil
 }
 
 // processDomain processes the bruteforce for a domain using a wordlist
-func (r *Runner) processDomain() error {
+func (r *Runner) processDomain(ctx context.Context) error {
 	// Read the input wordlist for bruteforce generation
 	inputFile, err := os.Open(r.options.Wordlist)
 	if err != nil {
@@ -144,7 +153,7 @@ func (r *Runner) processDomain() error {
 	}
 
 	// Use streaming processing with batcher
-	err = massdns.ProcessDomainStreaming(context.Background(), inputFile)
+	err = massdns.ProcessDomainStreaming(ctx, inputFile)
 
 	// Save the wildcards collected so far, even if some chunks failed
 	if r.options.WildcardOutputFile != "" {
@@ -160,7 +169,7 @@ func (r *Runner) processDomain() error {
 }
 
 // processSubdomain processes the resolving for a list of subdomains
-func (r *Runner) processSubdomains() error {
+func (r *Runner) processSubdomains(ctx context.Context) error {
 	// Create massdns instance for processing chunks
 	massdns, err := massdns.New(massdns.Options{
 		Domains:                r.options.Domains,
@@ -192,7 +201,7 @@ func (r *Runner) processSubdomains() error {
 	if fileutil.HasStdin() && r.options.SubdomainsList == "" {
 		// Use streaming processing for stdin
 		gologger.Info().Msgf("Processing subdomains from stdin with streaming\n")
-		err = massdns.ProcessSubdomainsStreaming(context.Background(), os.Stdin)
+		err = massdns.ProcessSubdomainsStreaming(ctx, os.Stdin)
 		if err != nil {
 			err = fmt.Errorf("could not process subdomains with streaming: %w", err)
 		}
@@ -207,7 +216,7 @@ func (r *Runner) processSubdomains() error {
 		}()
 
 		gologger.Info().Msgf("Processing subdomains from file with streaming\n")
-		err = massdns.ProcessSubdomainsStreaming(context.Background(), subdomainFile)
+		err = massdns.ProcessSubdomainsStreaming(ctx, subdomainFile)
 		if err != nil {
 			err = fmt.Errorf("could not process subdomains with streaming from file: %w", err)
 		}
@@ -227,7 +236,7 @@ func (r *Runner) processSubdomains() error {
 }
 
 // processExistingOutput processes existing massdns output for wildcard filtering
-func (r *Runner) processExistingOutput() error {
+func (r *Runner) processExistingOutput(ctx context.Context) error {
 	massdns, err := massdns.New(massdns.Options{
 		Domains:                r.options.Domains,
 		AutoExtractRootDomains: r.options.AutoExtractRootDomains,
@@ -254,7 +263,7 @@ func (r *Runner) processExistingOutput() error {
 		return fmt.Errorf("could not create massdns client: %w", err)
 	}
 
-	err = massdns.Run(context.Background())
+	err = massdns.Run(ctx)
 	if err != nil {
 		return fmt.Errorf("could not process existing massdns output: %w", err)
 	}
