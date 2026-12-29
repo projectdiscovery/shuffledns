@@ -374,13 +374,60 @@ func (instance *Instance) filterWildcards(st *store.Store) error {
 	// Do a second pass as well and remove all the wildcards
 	// from the store that we have found so that everything is covered
 	allWildcardIPs := instance.wildcardResolver.GetAllWildcardIPs()
+	kept := instance.keepWildcardHosts(st, allWildcardIPs)
 	for ip := range allWildcardIPs {
 		_ = st.Delete(ip)
 	}
 	// drop all wildcard from the store
-	return instance.wildcardStore.Iterate(func(k string) error {
+	if err := instance.wildcardStore.Iterate(func(k string) error {
 		return st.Delete(k)
+	}); err != nil {
+		return err
+	}
+	// put back the hostnames KeepWildcardHost kept
+	for ip, hostnames := range kept {
+		if err := st.Append(ip, hostnames...); err != nil {
+			return fmt.Errorf("could not keep hostnames on wildcard ip %s: %w", ip, err)
+		}
+	}
+	return nil
+}
+
+// keepWildcardHosts asks Options.KeepWildcardHost about each hostname on a
+// wildcard IP (one in wildcardIPs or in the wildcard store) and returns the
+// kept ones by IP. They are remembered so writeOutput does not skip them for
+// resolving to a wildcard IP. Without KeepWildcardHost it returns nil.
+func (instance *Instance) keepWildcardHosts(st *store.Store, wildcardIPs map[string]struct{}) map[string][]string {
+	keep := instance.options.KeepWildcardHost
+	if keep == nil {
+		return nil
+	}
+	var (
+		mu   sync.Mutex
+		kept = map[string][]string{}
+		swg  = sizedwaitgroup.New(instance.options.WildcardsThreads)
+	)
+	st.Iterate(func(ip string, hostnames []string, _ int) {
+		if _, ok := wildcardIPs[ip]; !ok && !instance.wildcardStore.Has(ip) {
+			return
+		}
+		for _, hostname := range hostnames {
+			swg.Add()
+			go func(ip, hostname string) {
+				defer swg.Done()
+				if !keep(hostname) {
+					return
+				}
+				instance.keptWildcardHosts.Store(hostname, struct{}{})
+				mu.Lock()
+				kept[ip] = append(kept[ip], hostname)
+				mu.Unlock()
+				gologger.Info().Msgf("Keeping %s on wildcard ip %s\n", hostname, ip)
+			}(ip, hostname)
+		}
 	})
+	swg.Wait()
+	return kept
 }
 
 func (instance *Instance) writeOutput(store *store.Store) (retErr error) {
@@ -449,9 +496,11 @@ func (instance *Instance) writeOutput(store *store.Store) (retErr error) {
 						gologger.Info().Msgf("not resolved with trusted resolver - skipping: %s", hostname)
 						return
 					} else {
-						// perform a last check on wildcards ip in case some hosts sneaked due to bad resolvers
+						// perform a last check on wildcards ip in case some hosts sneaked due to bad resolvers,
+						// except for hosts KeepWildcardHost kept
+						_, keptHost := instance.keptWildcardHosts.Load(hostname)
 						for _, ip := range resp.A {
-							if instance.wildcardStore.Has(ip) {
+							if !keptHost && instance.wildcardStore.Has(ip) {
 								gologger.Info().Msgf("resolved with trusted resolver but is a wildcard - skipping: %s", hostname)
 								return
 							}

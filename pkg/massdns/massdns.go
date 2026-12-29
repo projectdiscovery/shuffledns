@@ -1,6 +1,8 @@
 package massdns
 
 import (
+	"sync"
+
 	"github.com/projectdiscovery/retryabledns"
 	"github.com/projectdiscovery/shuffledns/pkg/wildcards"
 )
@@ -11,6 +13,10 @@ type Instance struct {
 	wildcardStore *wildcards.Store
 
 	wildcardResolver *wildcards.Resolver
+
+	// keptWildcardHosts holds the hostnames on wildcard IPs that
+	// Options.KeepWildcardHost kept (hostname -> struct{}).
+	keptWildcardHosts sync.Map
 }
 
 type Options struct {
@@ -65,6 +71,11 @@ type Options struct {
 	WildcardProbeRetries int
 	// WildcardAAAA makes the wildcard check ask for AAAA records too, not only A.
 	WildcardAAAA bool
+	// KeepWildcardHost, if set, is asked about each hostname on an IP found to
+	// be a wildcard IP. A hostname it returns true for is kept instead of being
+	// removed with the IP, for example a host with its own record that shares
+	// the wildcard's address. Unset, every hostname on a wildcard IP is removed.
+	KeepWildcardHost func(hostname string) bool
 }
 
 func New(options Options) (*Instance, error) {

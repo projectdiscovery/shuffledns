@@ -140,6 +140,7 @@ func (r *Runner) processDomain() error {
 		OnWildcardVerdict:      r.options.OnWildcardVerdict,
 		WildcardProbeRetries:   r.options.WildcardProbeRetries,
 		WildcardAAAA:           r.options.WildcardAAAA,
+		KeepWildcardHost:       r.options.KeepWildcardHost,
 	})
 	if err != nil {
 		return fmt.Errorf("could not create massdns client: %w", err)
@@ -187,6 +188,7 @@ func (r *Runner) processSubdomains() error {
 		OnWildcardVerdict:      r.options.OnWildcardVerdict,
 		WildcardProbeRetries:   r.options.WildcardProbeRetries,
 		WildcardAAAA:           r.options.WildcardAAAA,
+		KeepWildcardHost:       r.options.KeepWildcardHost,
 	})
 	if err != nil {
 		return fmt.Errorf("could not create massdns client: %w", err)
@@ -255,6 +257,7 @@ func (r *Runner) processExistingOutput() error {
 		OnWildcardVerdict:      r.options.OnWildcardVerdict,
 		WildcardProbeRetries:   r.options.WildcardProbeRetries,
 		WildcardAAAA:           r.options.WildcardAAAA,
+		KeepWildcardHost:       r.options.KeepWildcardHost,
 	})
 	if err != nil {
 		return fmt.Errorf("could not create massdns client: %w", err)

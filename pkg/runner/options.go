@@ -59,6 +59,10 @@ type Options struct {
 	// WildcardAAAA makes the wildcard check ask for AAAA records too, so a level whose
 	// random names only have IPv6 addresses is seen as a wildcard. Off by default.
 	WildcardAAAA bool
+	// KeepWildcardHost, if set, is asked about each hostname on an IP found to be a
+	// wildcard IP; a hostname it returns true for is kept instead of being removed.
+	// Unset (the default), every hostname on a wildcard IP is removed.
+	KeepWildcardHost func(hostname string) bool
 }
 
 var DefaultOptions = Options{
