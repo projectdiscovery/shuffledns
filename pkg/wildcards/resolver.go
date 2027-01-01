@@ -29,6 +29,7 @@ type Resolver struct {
 	client  *dnsx.DNSX
 
 	levelAnswersNormalCache *mapsutil.SyncLockMap[string, struct{}]
+	wildcardCacheMu         sync.Mutex
 	wildcardAnswersCache    *mapsutil.SyncLockMap[string, wildcardAnswerCacheValue]
 
 	// failedProbes holds the number of failed probes in a row (*atomic.Int32) for each level
@@ -298,7 +299,6 @@ func (w *Resolver) LookupHost(host string, knownIPs []string) (bool, map[string]
 					wildcards[record] = struct{}{}
 					_ = cachedValue.IPS.Set(record, struct{}{})
 				}
-				_ = w.wildcardAnswersCache.Set(original, cachedValue)
 				for _, knownIP := range knownIPs {
 					if _, ipExists := cachedValue.IPS.Get(knownIP); ipExists {
 						return true, cachedValue.IPS.GetAll()
@@ -333,14 +333,11 @@ func (w *Resolver) LookupHost(host string, knownIPs []string) (bool, map[string]
 
 		if len(probeIPs) > 0 {
 			w.recordVerdict(original, VerdictYes)
-			if !cachedValueOk {
-				cachedValue.IPS = mapsutil.NewSyncLockMap[string, struct{}]()
-			}
+			cachedValue.IPS = w.wildcardCacheEntry(original)
 			for _, record := range probeIPs {
 				wildcards[record] = struct{}{}
 				_ = cachedValue.IPS.Set(record, struct{}{})
 			}
-			_ = w.wildcardAnswersCache.Set(original, cachedValue)
 			for _, knownIP := range knownIPs {
 				if _, ipExists := cachedValue.IPS.Get(knownIP); ipExists {
 					return true, cachedValue.IPS.GetAll()
@@ -370,6 +367,19 @@ func (w *Resolver) LookupHost(host string, knownIPs []string) (bool, map[string]
 	}
 
 	return false, wildcards
+}
+
+// wildcardCacheEntry returns the single shared IP set for level, creating it on
+// first use so concurrent probes merge discovered IPs instead of replacing the entry.
+func (w *Resolver) wildcardCacheEntry(level string) *mapsutil.SyncLockMap[string, struct{}] {
+	w.wildcardCacheMu.Lock()
+	defer w.wildcardCacheMu.Unlock()
+	if existing, ok := w.wildcardAnswersCache.Get(level); ok {
+		return existing.IPS
+	}
+	ips := mapsutil.NewSyncLockMap[string, struct{}]()
+	_ = w.wildcardAnswersCache.Set(level, wildcardAnswerCacheValue{IPS: ips})
+	return ips
 }
 
 func (w *Resolver) GetAllWildcardIPs() map[string]struct{} {
